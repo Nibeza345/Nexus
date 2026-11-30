@@ -16,6 +16,11 @@ export const NexusSqlState = {
    * Raised by a deferred constraint trigger, so it surfaces at COMMIT.
    */
   organizationWithoutOwner: "NX003",
+  /**
+   * A commit that would leave a project led by a member who is not ACTIVE.
+   * Raised by a deferred constraint trigger, so it surfaces at COMMIT.
+   */
+  projectLeadNotActive: "NX004",
 } as const;
 
 export type NexusSqlStateCode =

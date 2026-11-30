@@ -106,6 +106,52 @@ test.describe("HTTP status of organization pages", () => {
   });
 });
 
+test.describe("route classes, as served", () => {
+  const PUBLIC = ["/", "/sign-in", "/sign-up", "/verify-email", "/forgot-password", "/reset-password", "/invite", "/design-system"];
+  const AUTHENTICATED = ["/organizations", "/organizations/new", "/account"];
+  const UNKNOWN = ["/dashboard", "/admin", "/Organizations", "/no-such-page/at/all"];
+
+  test("public routes are served to a signed-out visitor", async ({ browser }) => {
+    const anonymous = await browser.newContext();
+    for (const path of PUBLIC) {
+      const response = await anonymous.request.get(path, { maxRedirects: 0 });
+      expect(response.status(), path).toBe(200);
+    }
+    await anonymous.close();
+  });
+
+  test("signed-in pages need a session and nothing else: a user in no organization reaches them", async ({
+    page,
+    browser,
+  }) => {
+    // Freshly registered: belongs to no organization at all.
+    await registerAndVerify(page);
+    for (const path of AUTHENTICATED) {
+      expect((await page.request.get(path, { maxRedirects: 0 })).status(), path).toBe(200);
+    }
+
+    const anonymous = await browser.newContext();
+    for (const path of AUTHENTICATED) {
+      const response = await anonymous.request.get(path, { maxRedirects: 0 });
+      expect(response.status(), path).toBe(307);
+      expect(response.headers().location).toContain(`/sign-in?next=${encodeURIComponent(path)}`);
+    }
+    await anonymous.close();
+  });
+
+  test("unknown paths fail closed: sign-in when signed out, 404 when signed in", async ({ page, browser }) => {
+    await registerAndVerify(page);
+    const anonymous = await browser.newContext();
+    for (const path of UNKNOWN) {
+      expect((await anonymous.request.get(path, { maxRedirects: 0 })).status(), `${path} signed out`).toBe(307);
+      const signedIn = await page.request.get(path, { maxRedirects: 0 });
+      expect(signedIn.status(), `${path} signed in`).toBe(404);
+      expect(await signedIn.text()).toContain(NOT_FOUND);
+    }
+    await anonymous.close();
+  });
+});
+
 test.describe("limits on creating organizations", () => {
   const attempt = async (page: Page, slug: string) => {
     await page.goto("/organizations/new");

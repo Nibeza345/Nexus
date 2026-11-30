@@ -73,6 +73,39 @@ enum InvitationStatus {
   @@map("invitation_status")
 }
 
+/// A project's stage of work. Archiving is separate (`archivedAt`): a project
+/// in any status can be archived, and keeps its status while it is.
+enum ProjectStatus {
+  PLANNED
+  ACTIVE
+  ON_HOLD
+  COMPLETED
+
+  @@map("project_status")
+}
+
+/// CANCELLED is how a task is withdrawn: tasks are never deleted.
+/// Declared in workflow order, which is also the default sort order.
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  IN_REVIEW
+  DONE
+  CANCELLED
+
+  @@map("task_status")
+}
+
+/// Declared lowest first, so sorting descending puts URGENT on top.
+enum TaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+
+  @@map("task_priority")
+}
+
 // ---------------------------------------------------------------------------
 // Identity (global). Field names are dictated by Better Auth's Prisma
 // adapter: do not rename fields, only columns.
@@ -188,10 +221,13 @@ model Organization {
   createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  members      OrganizationMember[]
-  departments  Department[]
-  invitations  Invitation[]
-  activityLogs ActivityLog[]
+  members        OrganizationMember[]
+  departments    Department[]
+  invitations    Invitation[]
+  activityLogs   ActivityLog[]
+  projects       Project[]
+  projectMembers ProjectMember[]
+  tasks          Task[]
 
   @@map("organizations")
 }
@@ -219,6 +255,12 @@ model OrganizationMember {
 
   invitationsSent Invitation[]
   activityLogs    ActivityLog[]
+
+  projectsLed         Project[]       @relation("ProjectLead")
+  projectsCreated     Project[]       @relation("ProjectCreator")
+  projectMemberships  ProjectMember[] @relation("ProjectMembership")
+  projectMembersAdded ProjectMember[] @relation("ProjectMemberAddedBy")
+  tasksCreated        Task[]          @relation("TaskCreator")
 
   @@unique([organizationId, userId])
   @@unique([organizationId, id])
@@ -295,4 +337,105 @@ model ActivityLog {
   @@index([organizationId, createdAt(sort: Desc)])
   @@index([organizationId, entityType, entityId])
   @@map("activity_logs")
+}
+
+// ---------------------------------------------------------------------------
+// Projects and tasks (tenant-owned)
+// ---------------------------------------------------------------------------
+
+/// Hand-written constraints: name is not blank and at most 120 characters;
+/// due_date is not before start_date.
+/// Never deleted: `archivedAt` ends a project's life without losing anything.
+/// The lead is always also a ProjectMember, and an ACTIVE member of the
+/// organization: a deferred foreign key and a deferred constraint trigger
+/// enforce both at commit (migration project_lead_invariant).
+model Project {
+  id                String        @id @default(uuid(7)) @db.Uuid
+  organizationId    String        @map("organization_id") @db.Uuid
+  name              String
+  description       String?
+  status            ProjectStatus @default(PLANNED)
+  startDate         DateTime      @map("start_date") @db.Date
+  dueDate           DateTime?     @map("due_date") @db.Date
+  leadMemberId      String        @map("lead_member_id") @db.Uuid
+  createdByMemberId String        @map("created_by_member_id") @db.Uuid
+  /// Set while the project is archived (read-only, hidden from default lists).
+  archivedAt        DateTime?     @map("archived_at") @db.Timestamptz(3)
+  createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  organization   Organization       @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  lead           OrganizationMember @relation("ProjectLead", fields: [organizationId, leadMemberId], references: [organizationId, id], onDelete: Restrict)
+  createdBy      OrganizationMember @relation("ProjectCreator", fields: [organizationId, createdByMemberId], references: [organizationId, id], onDelete: Restrict)
+  /// The lead is one of the project's own members. Deferred in the database
+  /// (hand-edited in the migration), so a project and its lead's membership,
+  /// or a change of lead, can be written in one transaction.
+  leadMembership ProjectMember      @relation("ProjectLeadMembership", fields: [organizationId, id, leadMemberId], references: [organizationId, projectId, memberId], onDelete: NoAction, onUpdate: NoAction)
+
+  members ProjectMember[] @relation("ProjectMembers")
+  tasks   Task[]
+
+  @@unique([organizationId, id])
+  @@index([organizationId, archivedAt, status])
+  @@index([organizationId, leadMemberId])
+  @@index([organizationId, createdAt(sort: Desc)])
+  @@map("projects")
+}
+
+/// Who is on a project. A row is deleted when someone is taken off it; the
+/// tasks assigned to them there must be unassigned first (the foreign key
+/// from tasks refuses otherwise), which the service does in one transaction.
+model ProjectMember {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  organizationId  String   @map("organization_id") @db.Uuid
+  projectId       String   @map("project_id") @db.Uuid
+  memberId        String   @map("member_id") @db.Uuid
+  addedByMemberId String   @map("added_by_member_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  organization Organization       @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  project      Project            @relation("ProjectMembers", fields: [organizationId, projectId], references: [organizationId, id], onDelete: Restrict)
+  member       OrganizationMember @relation("ProjectMembership", fields: [organizationId, memberId], references: [organizationId, id], onDelete: Restrict)
+  addedBy      OrganizationMember @relation("ProjectMemberAddedBy", fields: [organizationId, addedByMemberId], references: [organizationId, id], onDelete: Restrict)
+
+  assignedTasks Task[]
+  /// Projects this membership is the lead of.
+  leads         Project[] @relation("ProjectLeadMembership")
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, projectId, memberId])
+  @@index([organizationId, memberId])
+  @@map("project_members")
+}
+
+/// Hand-written constraints: title is not blank and at most 200 characters;
+/// completed_at is set exactly when status is DONE.
+/// The assignee is a foreign key into the project's own member list, so a
+/// task can only be assigned to someone on its project, in its organization.
+model Task {
+  id                String       @id @default(uuid(7)) @db.Uuid
+  organizationId    String       @map("organization_id") @db.Uuid
+  projectId         String       @map("project_id") @db.Uuid
+  title             String
+  description       String?
+  status            TaskStatus   @default(TODO)
+  priority          TaskPriority @default(MEDIUM)
+  dueDate           DateTime?    @map("due_date") @db.Date
+  /// Null means unassigned.
+  assigneeMemberId  String?      @map("assignee_member_id") @db.Uuid
+  createdByMemberId String       @map("created_by_member_id") @db.Uuid
+  completedAt       DateTime?    @map("completed_at") @db.Timestamptz(3)
+  createdAt         DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  organization Organization       @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  project      Project            @relation(fields: [organizationId, projectId], references: [organizationId, id], onDelete: Restrict)
+  assignee     ProjectMember?     @relation(fields: [organizationId, projectId, assigneeMemberId], references: [organizationId, projectId, memberId], onDelete: Restrict)
+  createdBy    OrganizationMember @relation("TaskCreator", fields: [organizationId, createdByMemberId], references: [organizationId, id], onDelete: Restrict)
+
+  @@unique([organizationId, id])
+  @@index([organizationId, projectId, status])
+  @@index([organizationId, assigneeMemberId, status])
+  @@index([organizationId, dueDate])
+  @@map("tasks")
 }

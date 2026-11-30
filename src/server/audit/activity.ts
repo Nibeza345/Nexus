@@ -3,6 +3,7 @@ import "server-only";
 import { z } from "zod";
 
 import type { Prisma } from "@/generated/prisma/client";
+import { PROJECT_STATUSES, TASK_PRIORITIES, TASK_STATUSES } from "@/server/rbac/projects";
 import { ROLES } from "@/server/rbac/roles";
 
 /**
@@ -49,6 +50,27 @@ const metadataSchemas = {
   }),
   "invitation.declined": z.strictObject({}),
   "invitation.expired": z.strictObject({}),
+  // Projects and tasks. Ids, enum values and names of changed fields only:
+  // never names, titles or descriptions, which are business content.
+  "project.created": z.strictObject({ status: z.enum(PROJECT_STATUSES), leadMemberId: z.uuid() }),
+  "project.updated": z.strictObject({
+    fields: z.array(z.enum(["name", "description", "status", "startDate", "dueDate"])).min(1),
+  }),
+  "project.lead_changed": z.strictObject({ fromMemberId: z.uuid(), toMemberId: z.uuid() }),
+  "project.archived": z.strictObject({}),
+  "project.restored": z.strictObject({}),
+  "project.member_added": z.strictObject({ memberId: z.uuid() }),
+  "project.member_removed": z.strictObject({ memberId: z.uuid(), tasksUnassigned: z.number().int().min(0) }),
+  "task.created": z.strictObject({
+    projectId: z.uuid(),
+    priority: z.enum(TASK_PRIORITIES),
+    assigneeMemberId: z.uuid().nullable(),
+  }),
+  "task.updated": z.strictObject({
+    fields: z.array(z.enum(["title", "description", "priority", "dueDate"])).min(1),
+  }),
+  "task.assigned": z.strictObject({ assigneeMemberId: z.uuid().nullable() }),
+  "task.status_changed": z.strictObject({ from: z.enum(TASK_STATUSES), to: z.enum(TASK_STATUSES) }),
 } as const;
 
 export type ActivityAction = keyof typeof metadataSchemas;
@@ -87,7 +109,7 @@ export interface ActivityEntry<A extends ActivityAction> {
   /** The member who acted. Null only for actions taken by the system. */
   actorMemberId: string | null;
   action: A;
-  entityType: "organization" | "member" | "invitation";
+  entityType: "organization" | "member" | "invitation" | "project" | "task";
   entityId: string;
   metadata: ActivityMetadata<A>;
 }

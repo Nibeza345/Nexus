@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import type pg from "pg";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { db } from "@/server/db/client";
 import type { EmailMessage, Mailer } from "@/server/email/mailer";
@@ -22,6 +23,7 @@ import { deleteOrganization } from "@/server/organizations/organizations";
 import { ROLES, type Role } from "@/server/rbac/roles";
 import { loadTenantContext } from "@/server/tenant/context";
 
+import { createTestPool } from "./support/database";
 import {
   activityFor,
   addMember,
@@ -1113,5 +1115,180 @@ describe("no secrets in records, errors or logs", () => {
     // Errors are reasons from the closed list, nothing more.
     for (const error of errors) expect(error).toMatch(/^DomainError: (not_found|forbidden|conflict): [a-z_]+$/);
     expect(errors).toHaveLength(5);
+  });
+});
+
+/**
+ * A decline racing a resend, a revoke or a new invitation for the address.
+ *
+ * Declining is done by someone who is not a member, with nothing but the
+ * token, so it is the operation most easily left outside the locking that
+ * protects the others. These tests build the interleaving deterministically:
+ * an outside transaction holds the invitation row, so the decline stops at
+ * its UPDATE with its locks held; the manager's operation then starts; then
+ * the row is released.
+ *
+ * What must happen: the manager's operation waits, then sees the invitation
+ * declined and acts on that.
+ *
+ * What these tests caught, and now guard against:
+ * - Declining used to take the address lock before touching the
+ *   organization row, the reverse of every other operation. This exact
+ *   interleaving then ended in a PostgreSQL deadlock (40P01).
+ * - With no locks at all on the decline, the manager would re-read the
+ *   invitation while it still said PENDING, queue an unconditional UPDATE
+ *   behind the decline, and overwrite it: both would report success.
+ */
+describe("declining against a simultaneous resend or revoke", () => {
+  let pool: pg.Pool;
+  beforeAll(() => {
+    pool = createTestPool();
+  });
+  afterAll(async () => {
+    await pool.end();
+  });
+
+  const waitingBackends = async () =>
+    (
+      await pool.query<{ waiting: number }>(
+        `SELECT count(*)::int AS waiting FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+      )
+    ).rows[0]!.waiting;
+
+  async function declineThen(manage: (org: SeededOrganization, id: string, email: string) => Promise<unknown>) {
+    const org = await seedOrganization();
+    const created = await invite(org, "OWNER", freshEmail(), "EMPLOYEE");
+    const holder = await pool.connect();
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT id FROM invitations WHERE id = $1 FOR UPDATE", [created.id]);
+
+      // 1. The decline: takes the per-address lock, then waits for the row.
+      const declined = outcomes([declineInvitation(created.token)]);
+      await expect.poll(waitingBackends, { timeout: 10_000 }).toBe(1);
+      // 2. The manager's operation, while the decline is in flight.
+      const managed = outcomes([manage(org, created.id, created.row.email)]);
+      await expect.poll(waitingBackends, { timeout: 10_000 }).toBe(2);
+
+      await holder.query("COMMIT");
+      return { org, created, declined: (await declined)[0], managed: (await managed)[0] };
+    } finally {
+      await holder.query("ROLLBACK").catch(() => undefined);
+      holder.release();
+    }
+  }
+
+  /**
+   * The same construction with an acceptance in flight: it has taken the
+   * organization lock and the address lock, and waits for the invitation row.
+   */
+  async function acceptThen(second: (org: SeededOrganization, created: Awaited<ReturnType<typeof invite>>) => Promise<unknown>) {
+    const org = await seedOrganization();
+    const email = freshEmail();
+    const created = await invite(org, "OWNER", email, "EMPLOYEE");
+    const user = await userWithEmail(email);
+    const holder = await pool.connect();
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT id FROM invitations WHERE id = $1 FOR UPDATE", [created.id]);
+      const accepted = outcomes([acceptInvitation(created.token, user.id)]);
+      await expect.poll(waitingBackends, { timeout: 10_000 }).toBe(1);
+      const other = outcomes([second(org, created)]);
+      await expect.poll(waitingBackends, { timeout: 10_000 }).toBe(2);
+      await holder.query("COMMIT");
+      return { org, created, user, accepted: (await accepted)[0], other: (await other)[0] };
+    } finally {
+      await holder.query("ROLLBACK").catch(() => undefined);
+      holder.release();
+    }
+  }
+
+  it.each([
+    ["a decline", (_org: SeededOrganization, created: { token: string }) => declineInvitation(created.token), "invitation_invalid"],
+    ["a revoke", (org: SeededOrganization, created: { id: string }) => revokeInvitation(org.contexts.OWNER, created.id), "invitation_not_pending"],
+    [
+      "a resend",
+      (org: SeededOrganization, created: { id: string }) => resendInvitation(org.contexts.OWNER, created.id, { now: later(2 * MINUTE) }),
+      "invitation_not_pending",
+    ],
+    [
+      "a second acceptance",
+      (_org: SeededOrganization, created: { token: string; row: { email: string } }) =>
+        db()
+          .user.findUniqueOrThrow({ where: { email: created.row.email } })
+          .then((user) => acceptInvitation(created.token, user.id)),
+      "invitation_invalid",
+    ],
+  ] as const)("%s that arrives during an acceptance waits, then finds the invitation used; nothing deadlocks", async (_label, second, expected) => {
+    const { org, created, user, accepted, other } = await acceptThen(second as never);
+
+    expect([accepted, other]).toEqual(["ok", expected]);
+    expect((await invitationRow(created.id)).status).toBe("ACCEPTED");
+    expect(await db().organizationMember.count({ where: { organizationId: org.id, userId: user.id } })).toBe(1);
+  });
+
+  it("expiry settled by a new invitation during a decline does not deadlock, and the decline stands", async () => {
+    // The decline is in flight when the same address is invited again, at a
+    // time by which the first invitation would have expired.
+    const { org, created, declined, managed } = await declineThen((seeded, _id, email) =>
+      inviteMember(seeded.contexts.OWNER, { email, role: "MANAGER" }, { now: later(8 * DAY) }),
+    );
+
+    expect([declined, managed]).toEqual(["ok", "ok"]);
+    const rows = await db().invitation.findMany({
+      where: { organizationId: org.id, email: created.row.email },
+      orderBy: { createdAt: "asc" },
+    });
+    // Declined, not overwritten as expired; and a fresh invitation beside it.
+    expect(rows.map((row) => [row.status, row.role])).toEqual([
+      ["DECLINED", "EMPLOYEE"],
+      ["PENDING", "MANAGER"],
+    ]);
+    expect((await activityFor(org.id)).filter((entry) => entry.action === "invitation.expired")).toEqual([]);
+  });
+  it("a revoke that arrives during a decline is refused; the invitation is declined once", async () => {
+    const { org, created, declined, managed } = await declineThen((seeded, id) =>
+      revokeInvitation(seeded.contexts.OWNER, id),
+    );
+
+    expect([declined, managed]).toEqual(["ok", "invitation_not_pending"]);
+    expect((await invitationRow(created.id)).status).toBe("DECLINED");
+    const closing = (await activityFor(org.id)).filter((entry) => entry.entityId === created.id).map((entry) => entry.action);
+    expect(closing).toEqual(["invitation.created", "invitation.declined"]);
+  });
+
+  it("a resend that arrives during a decline is refused; no new link is issued for a declined invitation", async () => {
+    const { org, created, declined, managed } = await declineThen((seeded, id) =>
+      resendInvitation(seeded.contexts.OWNER, id, { now: later(2 * MINUTE) }),
+    );
+
+    expect([declined, managed]).toEqual(["ok", "invitation_not_pending"]);
+    // Token, expiry and send count are exactly as first issued.
+    expect(await invitationRow(created.id)).toMatchObject({
+      status: "DECLINED",
+      tokenHash: created.row.tokenHash,
+      expiresAt: created.row.expiresAt,
+      sendCount: 1,
+    });
+    expect((await activityFor(org.id)).filter((entry) => entry.action === "invitation.resent")).toEqual([]);
+  });
+
+  it("re-inviting the address during a decline issues a fresh invitation, and leaves the declined one alone", async () => {
+    const { org, created, declined, managed } = await declineThen((seeded, _id, email) =>
+      inviteMember(seeded.contexts.OWNER, { email, role: "EMPLOYEE" }, { now: later(2 * MINUTE) }),
+    );
+
+    expect([declined, managed]).toEqual(["ok", "ok"]);
+    const rows = await db().invitation.findMany({
+      where: { organizationId: org.id, email: created.row.email },
+      orderBy: { createdAt: "asc" },
+    });
+    // Not a resend of the declined one: that would have revived a refused invitation.
+    expect(rows.map((row) => [row.status, row.sendCount])).toEqual([
+      ["DECLINED", 1],
+      ["PENDING", 1],
+    ]);
+    expect(rows[0]!.tokenHash).toBe(created.row.tokenHash);
   });
 });

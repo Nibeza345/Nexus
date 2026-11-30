@@ -69,6 +69,7 @@ const operations: Record<string, (context: TenantContext, memberId: string, slug
 /** Operations that take no tenant context because they are not tenant-scoped. */
 const notTenantScoped = new Set([
   "createOrganization",
+  "createOrganizationForClient",
   "listOrganizationsForUser",
   // The recipient's side of an invitation: the caller is not a member yet,
   // so there is no context. The token selects the invitation, and with it the

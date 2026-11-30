@@ -315,7 +315,10 @@ tenant-scoped operation takes one as its first argument.
   ([`tenantGate`](src/server/tenant/gate.ts)) and answers 404 itself. This is
   in addition to `requireTenant`, not instead of it: pages and actions still
   check for themselves and do not depend on the proxy having run. The cost is
-  one extra session and membership lookup per organization page request.
+  one extra session and membership lookup per organization page request, plus
+  one project lookup (and one task lookup) when the path names a project (or
+  a task). If the gate were removed nothing would become readable: those
+  pages would show the not-found screen with status 200 instead of 404.
 - **No organization id ever comes from a request.** Services take the
   organization from the context. Member ids from forms are looked up as
   `(organizationId from context, memberId)`, so an id from another
@@ -381,10 +384,34 @@ settings), and the table rejects UPDATE, DELETE and TRUNCATE.
 
 Lowercase letters, digits and single hyphens, 3 to 48 characters, enforced by
 the form, the schema, the service and a database CHECK. Slugs that match an
-application route (or are reserved for future ones) are refused; a unit test
-compares the reserved list with `src/app`, so adding a top-level route
-without reserving its name fails the build. A slug cannot be changed after
-creation.
+application route (or are reserved for future ones) are refused. A slug
+cannot be changed after creation.
+
+### Route classes
+
+Organizations share the root of the URL space with the application's own
+routes, so the first path segment decides who may reach a page. That decision
+lives in one typed table, [`src/config/routes.ts`](src/config/routes.ts):
+
+| Class | Routes | Enforced by the proxy as |
+| ----- | ------ | ------------------------ |
+| `public` | `/`, `/sign-in`, `/sign-up`, `/verify-email`, `/forgot-password`, `/reset-password`, `/invite`, `/design-system` | passed through |
+| `authenticated` | `/organizations`, `/account` | needs a session cookie; organization membership plays no part |
+| `tenant` | everything else: `/<slug>/…` | session and active membership verified against the database; otherwise 404 |
+| `unproxied` | `/api` | not a page; route handlers authenticate themselves |
+
+- **Unknown paths fail closed.** Anything not in the table is a tenant path,
+  the strictest class: sign-in when signed out, 404 when signed in.
+- **A forgotten route fails a test, not a user.** A unit test compares the
+  table with the `src/app` directory in both directions, so a new top-level
+  route without a class (or a stale entry) fails `npm test` with a message
+  naming it.
+- **One list.** The proxy and the reserved-slug list are both derived from
+  the table, so a route's name can never be taken by an organization.
+
+The page-level checks (`requireSession`, `requireTenant`) remain the
+authorization boundary; the proxy makes the outcome visible in the HTTP
+status before rendering starts.
 
 ### Deleting an organization
 
@@ -402,6 +429,13 @@ Two independent limits ([`limits.ts`](src/server/organizations/limits.ts)):
 | ----- | ----- | ------- | ----- |
 | Per user | 5 organizations in a rolling 24 hours | from the append-only audit trail, inside the creation transaction, under a per-user advisory lock | one account creating organizations in bulk, from any number of sessions or addresses |
 | Per client address | 10 attempts in 10 minutes, successful or not | in the `rate_limits` table, one atomic statement | many accounts on one address; probing for taken slugs |
+
+The per-address limit is keyed by the address alone, so it is shared by every
+user and every organization behind that address, and it does not depend on
+any other lock: an attempt is counted the moment it arrives, even while its
+creation waits. A refused attempt creates nothing and uses none of the user's
+daily allowance. Both limits are enforced in one service call
+(`createOrganizationForClient`).
 
 Deleting an organization, or handing it over and leaving, does not give the
 allowance back. Neither limit is a lockout: nothing else the user does is
@@ -425,8 +459,20 @@ signed-in user to submit the Accept form, so mail scanners and link
 previewers that fetch the URL cannot accept on anyone's behalf. The page is
 `noindex` and sends `Referrer-Policy: no-referrer`.
 
-**Accepting** runs in one transaction that locks the organization row and the
-(organization, email) slot, then checks, against current database state:
+**Locking.** Every invitation operation (invite, resend, revoke, accept,
+decline) takes the organization row lock first and then a transaction-scoped
+advisory lock on (organization, normalized email), always in that order. The
+order matters: each operation also writes an audit entry, whose foreign key
+takes a share lock on the organization row, so an operation that took the
+address lock first would deadlock against one that held the organization row.
+Because all five hold the organization row lock, changes to one
+organization's invitations already run strictly one after another; the
+address lock is a second, narrower layer and the partial unique index a
+third. (Mutation testing confirms it: removing the address lock alone changes
+no outcome, removing the organization lock does.)
+
+**Accepting** runs in one transaction under those locks, then checks, against
+current database state:
 
 1. the invitation is pending, unexpired, still carries this token (a resend
    replaces it), and its organization is not deleted;
@@ -493,8 +539,158 @@ address.
 - If an invitation email cannot be delivered, that send still counts toward
   the invitation's five.
 
-## Database
+## Projects and tasks
 
+Each organization manages its own projects, and tasks inside them, at
+`/<slug>/projects` and `/<slug>/tasks` ("My tasks").
+
+**Projects** have a name, description, status (`Planned`, `Active`,
+`On hold`, `Completed`), a start date, an optional due date, a lead, and
+members. **Tasks** have a title, description, status (`To do`,
+`In progress`, `In review`, `Done`, `Cancelled`), priority (`Low`, `Medium`,
+`High`, `Urgent`), an optional due date, an optional assignee, and their
+creator. Both record when they were created and last updated.
+
+### Permissions
+
+Access depends on the organization role and on the person's relation to the
+project (its lead, a member of it, or neither), both read from the database
+when the decision is made. The rules are one pure module,
+[`src/server/rbac/projects.ts`](src/server/rbac/projects.ts).
+
+| Capability | Owner | Admin | Manager | Employee |
+| ---------- | :---: | :---: | ------- | -------- |
+| See a project and its tasks | all | all | those they lead or are on | those they are on |
+| Create a project | ✓ | ✓ | ✓, as its lead | |
+| Edit details and status | ✓ | ✓ | if lead | |
+| Change the lead | ✓ | ✓ | | |
+| Add and remove project members | ✓ | ✓ | if lead | |
+| Archive and restore | ✓ | ✓ | | |
+| Create, edit, assign and cancel tasks | ✓ | ✓ | if on the project | |
+| Change a task's status | ✓ | ✓ | if on the project | their own assigned tasks, not to or from `Cancelled` |
+
+Rules on top of the table:
+
+- A project the viewer may not see is **not found**, exactly like one that
+  does not exist or belongs to another organization. The same holds for
+  tasks, which are only reachable through their project. This is a real
+  **HTTP 404**: the proxy's gate checks the project (and task) named in the
+  path before rendering, with the same function the services use, so the
+  status, body and headers are the same in every one of these cases.
+  Signed-out visitors are sent to sign-in whatever the path names.
+- The lead must be an active manager, admin or owner, and is always on the
+  project. They cannot be removed from it until another lead is chosen. That
+  the lead is on the project and is an active member is enforced by the
+  database as well (see [The project lead invariant](#the-project-lead-invariant)).
+- **When a lead stops being active.** Suspending or removing a member who
+  leads projects hands those projects, in the same transaction, to the owner
+  or admin doing it, who can then choose a permanent lead. Suspension stays
+  immediate. A lead cannot *leave* the organization until someone else leads
+  their projects.
+- **Project membership does not outlive organization membership.** Someone
+  removed from the organization, or who leaves it, is taken off every
+  project and their tasks become unassigned. If they are invited back later
+  they start with no projects. Suspension is temporary and changes nothing:
+  reactivating someone puts them back where they were.
+- A task can only be assigned to an active person on its project.
+- An **archived** project is read-only for everyone until an owner or admin
+  restores it, and its tasks leave "My tasks".
+- Consistent with the rest of the model: owners and admins administer
+  everything in the organization; managers act inside projects they belong
+  to; employees act on work assigned to them. Roles are re-read under the
+  organization lock for every change, as for members and invitations.
+
+### Nothing is deleted
+
+- Projects are **archived**, not deleted: hidden from the default list,
+  read-only, fully restorable.
+- Tasks are **cancelled**, not deleted.
+- Taking someone off a project unassigns their tasks in that project (and
+  only that one) in the same transaction, and records how many. The tasks
+  stay.
+- Every foreign key is `RESTRICT`: no delete cascades into projects, project
+  members or tasks.
+
+### What the database guarantees
+
+Independently of the application (migrations
+[projects_and_tasks](prisma/migrations/20261130144523_projects_and_tasks/migration.sql)
+and
+[project_lead_invariant](prisma/migrations/20261130200456_project_lead_invariant/migration.sql)):
+
+- A project's lead and creator, a project member, and a task's creator are
+  members of the **same organization** (composite foreign keys).
+- A task's project is in the same organization, and its **assignee is on
+  that project**: the assignee is a foreign key into the project's own member
+  list, so "assigned to someone outside the project" cannot be stored.
+- A project member with assigned tasks cannot be removed until they are
+  unassigned; a project with members or tasks cannot be deleted.
+- Names and titles are not blank; a project is not due before it starts;
+  `completed_at` is set exactly when a task is `Done`.
+- `organization_id` is immutable on all three tables.
+
+#### The project lead invariant
+
+*For every project, at commit: the lead is one of the project's own members,
+and an `ACTIVE` member of the organization.* Whoever writes to the database.
+
+- **The lead is on the project.** A composite foreign key from
+  `projects (organization_id, id, lead_member_id)` to the project's own member
+  list. It is declarative, so PostgreSQL handles concurrent changes itself,
+  and it carries `organization_id`, so a lead from another organization
+  cannot match. It also stops the current lead being taken off the project.
+- **Deferred.** A project needs its lead's membership and a membership needs
+  its project, so the key is `DEFERRABLE INITIALLY DEFERRED`: both rows are
+  written in one transaction and checked at commit. For the same reason a
+  lead can be replaced, and the old lead taken off the project, in one
+  transaction, in any order. (PostgreSQL cannot defer `ON DELETE RESTRICT`,
+  so this one key is `NO ACTION`: the delete is still refused, at commit. The
+  schema contract allow-lists it by name; every other key must be `RESTRICT`.)
+- **The lead is active.** This depends on another table's status column, so
+  it is a deferred constraint trigger on both tables (SQLSTATE `NX004`): a
+  project cannot be given a suspended or removed lead, and a member who leads
+  a project cannot be suspended or removed unless the project is handed on in
+  the same transaction.
+- **Safe under concurrency.** Making M a lead and suspending M at the same
+  moment could each pass a check that looked only at its own side. The
+  project-side check therefore takes a share lock on M's membership row,
+  which a status change cannot hold at the same time: whichever commits
+  second sees the other and is refused (or, under `REPEATABLE READ`, fails
+  with a serialization error). The tests build both orders of that race.
+
+The migration is additive. Its only possible data change is to add a missing
+membership row for a lead who was not on their own project; if any project
+were led by an inactive member it would stop and say so rather than choose a
+replacement.
+
+### Audit
+
+`project.created`, `.updated`, `.lead_changed`, `.archived`, `.restored`,
+`.member_added`, `.member_removed`, and `task.created`, `.updated`,
+`.assigned`, `.status_changed` are written in the same transaction as the
+change. Entries hold ids, enum values and the names of changed fields: never
+a project name, a task title or a description.
+
+### Known limitations
+
+- All changes within one organization run one after another (the organization
+  row lock). That is simple and safe, and ample at this scale; it is not
+  per-project concurrency.
+- That a lead holds the role of manager or above is checked by the services
+  when a lead is chosen, not by the database. A lead later demoted to
+  employee keeps the title with an employee's permissions until an owner or
+  admin chooses another.
+- When a lead is suspended or removed, their projects pass to whoever did it.
+  That person may not want them; choosing a permanent lead is a manual step.
+- A task cannot be moved to another project.
+- A suspended member's project memberships and task assignments stay as
+  they are (shown as inactive) until they are reactivated or a manager
+  reassigns the work. They cannot be given new tasks meanwhile.
+- Lists are capped (200 projects, 500 tasks) rather than paginated.
+- Task descriptions are plain text. There are no comments, attachments,
+  subtasks or notifications yet.
+
+## Database
 PostgreSQL 17 through Prisma 7. The schema is in
 [`prisma/schema.prisma`](prisma/schema.prisma); its header documents the
 conventions.
@@ -502,7 +698,7 @@ conventions.
 **Models (Phase 2).** Global: `User`, `Session`, `Account`, `Verification`,
 `RateLimit` (the shape Better Auth's Prisma adapter expects) and
 `Organization`. Tenant-owned: `OrganizationMember`, `Department`,
-`Invitation`, `ActivityLog`.
+`Invitation`, `ActivityLog`, `Project`, `ProjectMember`, `Task`.
 
 **IDs** are UUIDv7 generated by Prisma Client and stored as native `uuid`.
 PostgreSQL 17 has no `uuidv7()`, so there is no database default: write
@@ -524,10 +720,11 @@ that creates the table, under a `HAND-WRITTEN SECTION` banner:
 
 | Kind | Objects |
 | ---- | ------- |
-| CHECK | organization slug format, brand colour, currency, next invoice number; invitation role is not `OWNER`, email is lowercase, send count ≥ 1 |
+| CHECK | organization slug format, brand colour, currency, next invoice number; invitation role is not `OWNER`, email is lowercase, send count ≥ 1; project name and task title not blank and bounded; project due date not before start; task `completed_at` set exactly when done |
 | Partial unique index | one `PENDING` invitation per email per organization |
 | Triggers | `activity_logs` is append-only (no UPDATE, DELETE, TRUNCATE); `organization_id` immutable on each tenant-owned table |
-| Deferred constraint triggers | every live organization has an active owner, checked at commit (on `organizations` and `organization_members`) |
+| Deferred constraint triggers | every live organization has an active owner; every project's lead is an active member. Checked at commit |
+| Deferred foreign key (hand-edited to be deferrable) | a project's lead is one of the project's members |
 | Serializing triggers | removing, demoting or suspending an active owner first locks the organization row |
 
 Prisma neither reports these as drift nor restores them if they are lost, so
@@ -560,7 +757,8 @@ whoever writes to the database and however
   exact race, and show it succeeding when that trigger is disabled.
 
 The triggers raise private SQLSTATE codes (`NX001` append-only, `NX002`
-organization change, `NX003` organization without an owner), declared in
+organization change, `NX003` organization without an owner, `NX004` project
+lead not active), declared in
 [`src/server/db/sqlstate.ts`](src/server/db/sqlstate.ts). Read them from a
 Prisma error with `getSqlState()` in
 [`src/server/db/errors.ts`](src/server/db/errors.ts). Never send a database
@@ -594,21 +792,23 @@ src/
     (auth)/              Sign-in, sign-up, verify-email, forgot/reset password
     account/             Signed-in account page (password, devices)
     organizations/       The user's organizations; create one
-    [orgSlug]/           One organization: overview, members, settings
+    [orgSlug]/           One organization: overview, projects, tasks, members, settings
     api/auth/            Better Auth HTTP endpoints
     api/health/          Liveness/readiness probe
     design-system/       Living style guide
-  proxy.ts               Optimistic redirect for protected routes
+  proxy.ts               Enforces each route's class before rendering (redirect, 404)
   components/
     ui/                  shadcn/ui primitives
     layout/  brand/  theme/
-  config/                Static site configuration
+  config/                Static site configuration; routes.ts classifies every top-level route
   features/<feature>/    Feature modules: components, actions, queries, schemas
   server/                Server-only code
     auth/                Better Auth configuration, session helpers, dispatch
-    tenant/              TenantContext: loading and requiring it
-    rbac/                Role hierarchy, permissions and every membership rule
-    organizations/       Organization and membership services (locked transactions)
+    tenant/              TenantContext: loading and requiring it; the proxy's gate
+    rbac/                Role hierarchy, permissions, membership and project rules
+    organizations/       Organization, membership and invitation services (locked transactions)
+    projects/            Project and task services
+    security/            Rate limiter, trusted client address
     audit/               Append-only activity log writer
     errors.ts            Domain errors with a closed list of reasons
     email/               Mailer interface and SMTP transport
@@ -686,7 +886,8 @@ script before first paint, so there is no flash on load.
   - [x] Milestone 3: tenant context, organization management, membership and RBAC
   - [x] Milestone 4: invitations; database-level ownership invariant; creation limits; real HTTP 404
   - [ ] Milestone 5: hardening and documentation
-- [ ] **Phase 3 — Core features:** dashboard, employees, projects, tasks, invitations
+- [ ] **Phase 3 — Core features:** dashboard, employees, projects, tasks
+  - [x] Projects and tasks
 - [ ] **Phase 4 — Finance:** invoices, expenses, financial analytics
 - [ ] **Phase 5 — Advanced:** notifications, activity log, reporting, search, settings
 - [ ] **Phase 6 — Quality and deployment:** test coverage, security review, production Docker image, CI/CD

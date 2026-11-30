@@ -226,6 +226,9 @@ test.describe("protected routes", () => {
   test("the next parameter cannot redirect to another site", async ({ page }) => {
     const { email } = await registerAndVerify(page);
     await page.getByRole("button", { name: "Sign out" }).click();
+    // Wait for the sign-out to finish: navigating away first would abort it,
+    // and a still-signed-in visitor is redirected away from the sign-in page.
+    await expect(page).toHaveURL(/\/sign-in$/);
 
     for (const target of ["https://evil.example/phish", "//evil.example", "/\\evil.example"]) {
       await page.goto(`/sign-in?next=${encodeURIComponent(target)}`);

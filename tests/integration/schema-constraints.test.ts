@@ -94,6 +94,16 @@ describe("organization_id is immutable", () => {
     invitations: (a) =>
       fixtures.insertInvitation({ organizationId: a.id, invitedByMemberId: a.owner.id }),
     activity_logs: (a) => fixtures.activityLog(a.id, null),
+    projects: (a) => fixtures.project(a),
+    project_members: async (a) => {
+      const project = await fixtures.project(a);
+      const colleague = await fixtures.member(a.id);
+      return fixtures.insertProjectMember({ organizationId: a.id, projectId: project.id, memberId: colleague.id });
+    },
+    tasks: async (a) => {
+      const project = await fixtures.project(a);
+      return fixtures.insertTask({ organizationId: a.id, projectId: project.id, createdByMemberId: a.owner.id });
+    },
   };
 
   it.each(tenantTables)("%s: a row cannot be moved to another organization", async (table) => {

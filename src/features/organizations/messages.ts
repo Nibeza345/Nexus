@@ -20,6 +20,15 @@ export const reasonMessages: Record<DomainErrorReason, string> = {
   invitation_resend_too_soon: "That invitation was sent a moment ago. Wait a minute before sending it again.",
   invitation_send_limit:
     "That invitation has been sent the maximum number of times. Revoke it and send a new one.",
+  project_not_found: "That project could not be found.",
+  task_not_found: "That task could not be found.",
+  project_archived: "This project is archived. Restore it to make changes.",
+  lead_not_eligible: "A project lead must be a manager, an admin or an owner.",
+  already_project_member: "That person is already on this project.",
+  project_lead_required: "The project lead cannot be removed. Choose another lead first.",
+  assignee_not_on_project: "Tasks can only be assigned to people on the project.",
+  leads_projects:
+    "This person leads one or more projects. An owner or admin must choose another lead for them first.",
   insufficient_role: "Your role does not allow this.",
   self_action: "You cannot do this to your own membership.",
   reauthentication_required: "For your security, sign out and sign in again before doing this.",

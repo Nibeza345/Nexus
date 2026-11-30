@@ -96,3 +96,57 @@ export async function organizationsOwnedBy(email: string): Promise<number> {
   );
   return row?.owned ?? 0;
 }
+
+export interface ProjectRow {
+  id: string;
+  name: string;
+  status: string;
+  archived: boolean;
+  lead_email: string;
+}
+
+/** A project of an organization, by name. */
+export async function project(slug: string, name: string): Promise<ProjectRow | undefined> {
+  const [row] = await sql<ProjectRow>(
+    `SELECT p.id, p.name, p.status, p.archived_at IS NOT NULL AS archived, u.email AS lead_email
+       FROM projects p
+       JOIN organizations o ON o.id = p.organization_id
+       JOIN organization_members m ON m.id = p.lead_member_id
+       JOIN users u ON u.id = m.user_id
+      WHERE o.slug = $1 AND p.name = $2`,
+    [slug, name],
+  );
+  return row;
+}
+
+export interface TaskRow {
+  id: string;
+  title: string;
+  status: string;
+  priority: string;
+  assignee_email: string | null;
+}
+
+/** Tasks of a project, oldest first. */
+export async function tasks(projectId: string): Promise<TaskRow[]> {
+  return sql<TaskRow>(
+    `SELECT t.id, t.title, t.status, t.priority, u.email AS assignee_email
+       FROM tasks t
+       LEFT JOIN organization_members m ON m.id = t.assignee_member_id
+       LEFT JOIN users u ON u.id = m.user_id
+      WHERE t.project_id = $1
+      ORDER BY t.created_at, t.id`,
+    [projectId],
+  );
+}
+
+/** Emails of the people on a project. */
+export async function projectMembers(projectId: string): Promise<string[]> {
+  const rows = await sql<{ email: string }>(
+    `SELECT u.email FROM project_members pm
+       JOIN organization_members m ON m.id = pm.member_id JOIN users u ON u.id = m.user_id
+      WHERE pm.project_id = $1 ORDER BY u.email`,
+    [projectId],
+  );
+  return rows.map((row) => row.email);
+}

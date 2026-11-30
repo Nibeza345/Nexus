@@ -30,12 +30,18 @@ export const tenantTables = [
   "departments",
   "invitations",
   "activity_logs",
+  "projects",
+  "project_members",
+  "tasks",
 ] as const;
 
 export const enums: Record<string, readonly string[]> = {
   org_role: ["OWNER", "ADMIN", "MANAGER", "EMPLOYEE"],
   member_status: ["ACTIVE", "SUSPENDED", "REMOVED"],
   invitation_status: ["PENDING", "ACCEPTED", "DECLINED", "REVOKED", "EXPIRED"],
+  project_status: ["PLANNED", "ACTIVE", "ON_HOLD", "COMPLETED"],
+  task_status: ["TODO", "IN_PROGRESS", "IN_REVIEW", "DONE", "CANCELLED"],
+  task_priority: ["LOW", "MEDIUM", "HIGH", "URGENT"],
 };
 
 /**
@@ -74,6 +80,22 @@ export const checkConstraints: Record<
     table: "invitations",
     definition: ["send_count >= 1"],
   },
+  projects_name_check: {
+    table: "projects",
+    definition: ["btrim(name) <> ''::text", "char_length(name) <= 120"],
+  },
+  projects_dates_check: {
+    table: "projects",
+    definition: ["due_date IS NULL", "due_date >= start_date"],
+  },
+  tasks_title_check: {
+    table: "tasks",
+    definition: ["btrim(title) <> ''::text", "char_length(title) <= 200"],
+  },
+  tasks_completed_at_check: {
+    table: "tasks",
+    definition: ["status = 'DONE'::task_status", "completed_at IS NOT NULL"],
+  },
 };
 
 export const partialIndexes: Record<
@@ -93,6 +115,7 @@ export const triggerFunctions = [
   "nexus_forbid_organization_id_change",
   "nexus_assert_organization_has_owner",
   "nexus_serialize_owner_change",
+  "nexus_assert_project_lead_active",
 ] as const;
 
 export type TriggerEvent = "INSERT" | "UPDATE" | "DELETE" | "TRUNCATE";
@@ -177,6 +200,27 @@ export const triggers: Record<string, TriggerContract> = {
     events: ["UPDATE"],
     conditional: true,
   },
+  // Project lead invariant: a project's lead is an ACTIVE member at commit
+  // (migration 4: project_lead_invariant). That the lead is on the project
+  // is a deferred foreign key, which Prisma models; see project-constraints.
+  projects_require_active_lead: {
+    table: "projects",
+    function: "nexus_assert_project_lead_active",
+    timing: "AFTER",
+    level: "ROW",
+    events: ["INSERT", "UPDATE"],
+    conditional: false,
+    deferred: true,
+  },
+  organization_members_lead_stays_active: {
+    table: "organization_members",
+    function: "nexus_assert_project_lead_active",
+    timing: "AFTER",
+    level: "ROW",
+    events: ["UPDATE"],
+    conditional: false,
+    deferred: true,
+  },
   organization_members_serialize_owner_delete: {
     table: "organization_members",
     function: "nexus_serialize_owner_change",
@@ -195,4 +239,17 @@ export const triggers: Record<string, TriggerContract> = {
 export const cascadingForeignKeys = [
   "sessions_user_id_fkey",
   "accounts_user_id_fkey",
+] as const;
+
+/**
+ * The only foreign keys that are DEFERRABLE INITIALLY DEFERRED. PostgreSQL
+ * cannot defer ON DELETE RESTRICT, so these are NO ACTION: the delete is
+ * still refused, at COMMIT instead of at the statement. That is what lets
+ * two rows that depend on each other be written in one transaction.
+ * Everything else must be RESTRICT (or an allow-listed CASCADE) and not
+ * deferrable.
+ */
+export const deferredForeignKeys = [
+  // A project's lead is one of the project's own members.
+  "projects_organization_id_id_lead_member_id_fkey",
 ] as const;

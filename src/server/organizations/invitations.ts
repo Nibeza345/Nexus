@@ -72,6 +72,32 @@ export interface InvitationPreview {
 
 export type AcceptanceOutcome = "joined" | "reactivated" | "already_member";
 
+/**
+ * Lock order, for every operation in this file: the organization row first,
+ * then the address slot. Never the other way round.
+ *
+ * The order matters because every write here also inserts an audit entry,
+ * and that insert takes a key-share lock on the organization row through its
+ * foreign key. An operation that held the slot and then reached for the
+ * organization, while another held the organization and waited for the
+ * slot, would deadlock. (Declining once did exactly that.)
+ *
+ * Consequence: every change to an invitation happens under its
+ * organization's row lock, so changes to one organization's invitations run
+ * strictly one after another. That alone is enough for correctness. The
+ * address slot lock below is a second, narrower layer: it documents the unit
+ * that must not be raced (one address in one organization) and keeps
+ * holding if a future operation ever takes a weaker organization lock. The
+ * partial unique index on pending invitations is the third.
+ */
+async function lockLiveOrganization(tx: Tx, organizationId: string): Promise<{ id: string; slug: string } | null> {
+  const [organization] = await tx.$queryRaw<{ id: string; slug: string }[]>`
+    SELECT id, slug FROM organizations
+     WHERE id = ${organizationId}::uuid AND deleted_at IS NULL
+       FOR UPDATE`;
+  return organization ?? null;
+}
+
 /** Serializes everything that concerns one address in one organization. */
 async function lockInvitationSlot(tx: Tx, organizationId: string, email: string): Promise<void> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`invitation:${organizationId}:${email}`}, 0))`;
@@ -451,10 +477,7 @@ export async function acceptInvitation(
       if (!found) return { ok: false, error: "invalid" };
 
       // Same lock as every membership change in this organization.
-      const [organization] = await tx.$queryRaw<{ id: string; slug: string }[]>`
-        SELECT id, slug FROM organizations
-         WHERE id = ${found.organizationId}::uuid AND deleted_at IS NULL
-           FOR UPDATE`;
+      const organization = await lockLiveOrganization(tx, found.organizationId);
       if (!organization) return { ok: false, error: "invalid" };
       await lockInvitationSlot(tx, found.organizationId, found.email);
 
@@ -597,6 +620,10 @@ export async function acceptInvitation(
 /**
  * Declines an invitation. Possession of the token is enough: declining only
  * ever closes an invitation, it grants nothing.
+ *
+ * It takes the same locks, in the same order, as every other invitation
+ * operation, so a decline and a simultaneous resend or revoke happen one
+ * after the other: whichever is second sees what the first did.
  */
 export async function declineInvitation(token: unknown, options: Clock = {}): Promise<void> {
   if (!isInvitationToken(token)) throw notFound("invitation_invalid");
@@ -609,6 +636,8 @@ export async function declineInvitation(token: unknown, options: Clock = {}): Pr
       select: { id: true, organizationId: true, email: true },
     });
     if (!invitation) return false;
+    // An invitation to a deleted organization is already dead: same answer.
+    if (!(await lockLiveOrganization(tx, invitation.organizationId))) return false;
     await lockInvitationSlot(tx, invitation.organizationId, invitation.email);
 
     const closed = await tx.invitation.updateMany({

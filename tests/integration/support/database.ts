@@ -180,6 +180,113 @@ export class Fixtures {
     return { id };
   }
 
+  /** Returns the pending INSERT so callers can assert it is rejected. */
+  insertProject(input: {
+    organizationId: string;
+    leadMemberId: string;
+    createdByMemberId?: string;
+    name?: string;
+    startDate?: string;
+    dueDate?: string | null;
+    /** For tests of the invariant itself: leave the lead off the project. */
+    withoutLeadMembership?: boolean;
+  }): Promise<{ id: string }> {
+    const id = randomUUID();
+    // The project and its lead's membership go in one transaction: the
+    // database refuses to commit a project whose lead is not on it.
+    return this.transaction(async (client) => {
+      await client.query(
+        `INSERT INTO projects
+           (id, organization_id, name, start_date, due_date, lead_member_id, created_by_member_id, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, now())`,
+        [
+          id,
+          input.organizationId,
+          input.name ?? `Project ${Fixtures.unique()}`,
+          input.startDate ?? "2026-12-01",
+          input.dueDate ?? null,
+          input.leadMemberId,
+          input.createdByMemberId ?? input.leadMemberId,
+        ],
+      );
+      if (!input.withoutLeadMembership) {
+        await client.query(
+          `INSERT INTO project_members (id, organization_id, project_id, member_id, added_by_member_id)
+           VALUES ($1, $2, $3, $4, $4)`,
+          [randomUUID(), input.organizationId, id, input.leadMemberId],
+        );
+      }
+      return { id };
+    });
+  }
+
+  /** Runs statements in one transaction on one connection. Errors, including those raised at COMMIT, propagate. */
+  async transaction<T>(work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const result = await work(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  insertProjectMember(input: {
+    organizationId: string;
+    projectId: string;
+    memberId: string;
+    addedByMemberId?: string;
+  }): Promise<{ id: string }> {
+    const id = randomUUID();
+    return this.pool
+      .query(
+        `INSERT INTO project_members (id, organization_id, project_id, member_id, added_by_member_id)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [id, input.organizationId, input.projectId, input.memberId, input.addedByMemberId ?? input.memberId],
+      )
+      .then(() => ({ id }));
+  }
+
+  insertTask(input: {
+    organizationId: string;
+    projectId: string;
+    createdByMemberId: string;
+    assigneeMemberId?: string | null;
+    title?: string;
+    status?: string;
+    completedAt?: string | null;
+  }): Promise<{ id: string }> {
+    const id = randomUUID();
+    return this.pool
+      .query(
+        `INSERT INTO tasks
+           (id, organization_id, project_id, title, status, assignee_member_id, created_by_member_id,
+            completed_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())`,
+        [
+          id,
+          input.organizationId,
+          input.projectId,
+          input.title ?? `Task ${Fixtures.unique()}`,
+          input.status ?? "TODO",
+          input.assigneeMemberId ?? null,
+          input.createdByMemberId,
+          input.completedAt ?? null,
+        ],
+      )
+      .then(() => ({ id }));
+  }
+
+  /** A project led by the organization's owner, who is also on it. */
+  project(organization: { id: string; owner: { id: string } }): Promise<{ id: string }> {
+    return this.insertProject({ organizationId: organization.id, leadMemberId: organization.owner.id });
+  }
+
   /** Two unrelated organizations, each with an owner. */
   async twoTenants() {
     const [a, b] = await Promise.all([this.organization(), this.organization()]);

@@ -19,6 +19,15 @@ export const organizationNotices = {
   "invitation-revoked": "Invitation revoked. Its link no longer works.",
   "invitation-undelivered":
     "The invitation was saved, but the email could not be sent. Use Resend to try again in a minute.",
+  "project-created": "Project created.",
+  "project-saved": "Project saved.",
+  "project-archived": "Project archived. It is now read-only.",
+  "project-restored": "Project restored.",
+  "project-member-added": "Added to the project.",
+  "project-member-removed": "Removed from the project. Their tasks in it are now unassigned.",
+  "task-created": "Task created.",
+  "task-saved": "Task saved.",
+  "task-status-changed": "Task status updated.",
   joined: "You have joined the organization.",
   "already-member": "You were already a member of this organization. Your role has not changed.",
 } as const;

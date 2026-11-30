@@ -4,7 +4,7 @@ import { redirect, unstable_rethrow } from "next/navigation";
 
 import { fieldErrorsOf, type FormState } from "@/lib/form-state";
 import { requireFreshSession, requireSession } from "@/server/auth/session";
-import { DomainError, rateLimited } from "@/server/errors";
+import { DomainError } from "@/server/errors";
 import {
   changeMemberRole,
   leaveOrganization,
@@ -14,16 +14,14 @@ import {
   transferOwnership,
 } from "@/server/organizations/members";
 import {
-  createOrganization,
+  createOrganizationForClient,
   deleteOrganization,
   updateOrganizationSettings,
 } from "@/server/organizations/organizations";
-import { ORGANIZATION_CREATION_ACTION, ORGANIZATION_CREATION_PER_IP } from "@/server/organizations/limits";
-import { consumeRateLimit, rateLimitKey } from "@/server/security/rate-limit";
 import { requestClientIp } from "@/server/security/request-ip";
 import type { TenantContext } from "@/server/tenant/context";
-import { requireTenant } from "@/server/tenant/require-tenant";
 
+import { tenantAction, text } from "../tenant-action";
 import { failureState } from "./messages";
 import { withNotice, type OrganizationNotice } from "./notices";
 import {
@@ -52,35 +50,6 @@ import {
 
 const ORGANIZATIONS_PATH = "/organizations";
 
-const text = (form: FormData, name: string): string => {
-  const value = form.get(name);
-  return typeof value === "string" ? value : "";
-};
-
-/**
- * Runs a tenant-scoped operation and converts its outcome. `redirect` is
- * called outside the try block because it works by throwing.
- */
-async function tenantAction(
-  form: FormData,
-  operation: string,
-  run: (context: TenantContext) => Promise<{ redirectTo: string } | FormState>,
-): Promise<FormState> {
-  const slug = text(form, "orgSlug");
-  const context = await requireTenant(slug);
-
-  let outcome: { redirectTo: string } | FormState;
-  try {
-    outcome = await run(context);
-  } catch (error) {
-    // Redirects and not-found are thrown by the framework: let them through.
-    unstable_rethrow(error);
-    return failureState(error, operation);
-  }
-  if ("redirectTo" in outcome) redirect(outcome.redirectTo);
-  return outcome;
-}
-
 const done = (path: string, notice: OrganizationNotice) => ({ redirectTo: withNotice(path, notice) });
 
 export async function createOrganizationAction(_previous: FormState, form: FormData): Promise<FormState> {
@@ -94,16 +63,10 @@ export async function createOrganizationAction(_previous: FormState, form: FormD
 
   let slug: string;
   try {
-    // Per-address limit on attempts, counted whether or not they succeed.
-    const limit = await consumeRateLimit(
-      rateLimitKey(await requestClientIp(), ORGANIZATION_CREATION_ACTION),
-      ORGANIZATION_CREATION_PER_IP,
-    );
-    if (!limit.allowed) throw rateLimited();
-
-    // The owner is the signed-in user, taken from the session. The per-user
-    // limit is enforced inside this call.
-    ({ slug } = await createOrganization(session.user.id, parsed.data));
+    // The owner is the signed-in user, taken from the session; the address
+    // comes from the trusted resolver. Both limits (per address, per user)
+    // are enforced inside this call.
+    ({ slug } = await createOrganizationForClient(session.user.id, parsed.data, await requestClientIp()));
   } catch (error) {
     unstable_rethrow(error);
     if (error instanceof DomainError && error.reason === "slug_taken") {

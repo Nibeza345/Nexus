@@ -7,6 +7,7 @@ import { createTestPool } from "./support/database";
 import { runPrisma } from "./support/global-setup";
 import {
   cascadingForeignKeys,
+  deferredForeignKeys,
   checkConstraints,
   enums,
   globalTables,
@@ -213,7 +214,19 @@ describe("foreign keys", () => {
       sorted(cascadingForeignKeys),
     );
     // 'r' = RESTRICT, 'c' = CASCADE. ('a' NO ACTION, 'n' SET NULL, 'd' SET DEFAULT.)
-    expect(foreignKeys.filter((key) => !["r", "c"].includes(key.onDelete))).toEqual([]);
+    // NO ACTION is allowed only for the allow-listed deferred keys, checked below.
+    const deferred = new Set<string>(deferredForeignKeys);
+    expect(foreignKeys.filter((key) => !["r", "c"].includes(key.onDelete) && !deferred.has(key.name))).toEqual([]);
+  });
+
+  it("exactly the allow-listed foreign keys are deferred, and those refuse deletes (NO ACTION)", async () => {
+    const { rows } = await pool.query<{ name: string; on_delete: string; initially_deferred: boolean }>(
+      `SELECT c.conname AS name, c.confdeltype AS on_delete, c.condeferred AS initially_deferred
+         FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
+        WHERE c.contype = 'f' AND n.nspname = 'public' AND c.condeferrable`,
+    );
+    expect(sorted(rows.map((row) => row.name))).toEqual(sorted(deferredForeignKeys));
+    for (const row of rows) expect(row).toMatchObject({ on_delete: "a", initially_deferred: true });
   });
 });
 

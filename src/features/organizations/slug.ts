@@ -1,3 +1,5 @@
+import { TOP_LEVEL_ROUTE_NAMES } from "@/config/routes";
+
 /**
  * Organization slugs: the first path segment of every tenant URL
  * (`/acme/members`). Pure and shared by the form, the validation schema and
@@ -15,23 +17,16 @@ export const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{1,46}[a-z0-9]$/;
  * Organizations live at the root of the URL space, next to the application's
  * own routes. A static route always wins over `/[orgSlug]`, so an
  * organization named after one would be unreachable. Every top-level route
- * must therefore be listed here; a unit test compares this list with the
- * `src/app` directory and fails when a route is added without reserving it.
+ * is therefore reserved, taken directly from the route table in
+ * `src/config/routes.ts`; a unit test compares that table with the `src/app`
+ * directory and fails when a route is added without classifying it.
  *
  * The second group is not routes today. It is reserved so that future pages
  * and anything that could pass for an official NEXUS address stay available.
  */
 export const RESERVED_SLUGS: ReadonlySet<string> = new Set([
-  // Application routes (kept in sync with src/app by a test).
-  "account",
-  "api",
-  "design-system",
-  "forgot-password",
-  "organizations",
-  "reset-password",
-  "sign-in",
-  "sign-up",
-  "verify-email",
+  // The application's own routes.
+  ...TOP_LEVEL_ROUTE_NAMES,
 
   // Likely future routes and look-alikes.
   "about",
@@ -44,7 +39,6 @@ export const RESERVED_SLUGS: ReadonlySet<string> = new Set([
   "dashboard",
   "docs",
   "help",
-  "invite",
   "invitations",
   "legal",
   "login",

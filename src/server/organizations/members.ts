@@ -15,6 +15,7 @@ import {
   type MemberStatus,
   type Role,
 } from "@/server/rbac/roles";
+import { countLedProjects, reassignLedProjects, removeFromAllProjects } from "@/server/projects/lead";
 import { assertTenantContext, type TenantContext } from "@/server/tenant/context";
 
 import { countActiveOwners, withOrganizationLock, type Tx } from "./transaction";
@@ -121,6 +122,14 @@ async function manageMember(
     const where = { organizationId_id: { organizationId, id: target.memberId } };
     const audit = { organizationId, actorMemberId: actor.memberId, entityType: "member", entityId: target.memberId } as const;
 
+    // A project's lead must be an active member (the database enforces it at
+    // commit). Someone who is about to stop being active hands the projects
+    // they lead to whoever is suspending or removing them: an owner or admin,
+    // who can then choose a permanent lead. Suspension stays immediate.
+    if (action.type === "suspend" || action.type === "remove") {
+      await reassignLedProjects(tx, organizationId, target.memberId, actor.memberId);
+    }
+
     switch (action.type) {
       case "change_role":
         await tx.organizationMember.update({ where, data: { role: action.newRole } });
@@ -140,6 +149,9 @@ async function manageMember(
         break;
       case "remove":
         // Deactivated, never deleted: their past actions keep an author.
+        // Off every project first: project membership does not outlive
+        // membership of the organization.
+        await removeFromAllProjects(tx, organizationId, target.memberId, actor.memberId);
         await tx.organizationMember.update({ where, data: { status: "REMOVED", removedAt: new Date() } });
         await recordActivity(tx, { ...audit, action: "member.removed", metadata: { role: target.role } });
         break;
@@ -171,6 +183,10 @@ export async function leaveOrganization(context: TenantContext): Promise<void> {
   await withOrganizationLock(context, async (tx, actor) => {
     const organizationId = context.organization.id;
     enforce(decideLeave({ actor, activeOwnerCount: await countActiveOwners(tx, organizationId) }));
+    // Nobody is on hand to take over, so a lead cannot walk away from their
+    // projects: an owner or admin chooses another lead first.
+    if ((await countLedProjects(tx, organizationId, actor.memberId)) > 0) throw conflict("leads_projects");
+    await removeFromAllProjects(tx, organizationId, actor.memberId, actor.memberId);
 
     await tx.organizationMember.update({
       where: { organizationId_id: { organizationId, id: actor.memberId } },

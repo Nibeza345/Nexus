@@ -10,6 +10,8 @@ export function OrganizationNav({ slug }: { slug: string }) {
   const pathname = usePathname();
   const tabs = [
     { href: `/${slug}`, label: "Overview" },
+    { href: `/${slug}/projects`, label: "Projects" },
+    { href: `/${slug}/tasks`, label: "My tasks" },
     { href: `/${slug}/members`, label: "Members" },
     { href: `/${slug}/settings`, label: "Settings" },
   ];
@@ -18,7 +20,8 @@ export function OrganizationNav({ slug }: { slug: string }) {
     <nav aria-label="Organization" className="border-b">
       <ul className="mx-auto flex w-full max-w-5xl gap-1 overflow-x-auto px-2 sm:px-4">
         {tabs.map((tab) => {
-          const active = pathname === tab.href;
+          // A section stays highlighted on the pages beneath it.
+          const active = pathname === tab.href || (tab.href !== `/${slug}` && pathname.startsWith(`${tab.href}/`));
           return (
             <li key={tab.href}>
               <Link

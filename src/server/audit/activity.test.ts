@@ -114,6 +114,21 @@ describe("parseActivityMetadata", () => {
     }
   });
 
+  it("project and task entries hold ids and field names, never names, titles or descriptions", () => {
+    const id = "018f2b6c-7a10-7000-8000-000000000001";
+    expect(parseActivityMetadata("project.updated", { fields: ["name", "status"] })).toEqual({ fields: ["name", "status"] });
+    expect(parseActivityMetadata("task.assigned", { assigneeMemberId: null })).toEqual({ assigneeMemberId: null });
+    expect(parseActivityMetadata("task.status_changed", { from: "TODO", to: "DONE" })).toEqual({ from: "TODO", to: "DONE" });
+
+    expect(() => parseActivityMetadata("project.created", { status: "ACTIVE", leadMemberId: id, name: "Secret" })).toThrow();
+    expect(() => parseActivityMetadata("project.updated", { fields: ["name"], name: "Secret" })).toThrow();
+    expect(() => parseActivityMetadata("project.updated", { fields: ["leadMemberId"] })).toThrow();
+    expect(() => parseActivityMetadata("task.created", { projectId: id, priority: "HIGH", assigneeMemberId: null, title: "Secret" })).toThrow();
+    expect(() => parseActivityMetadata("task.updated", { fields: ["title"], description: "Secret" })).toThrow();
+    expect(() => parseActivityMetadata("task.status_changed", { from: "TODO", to: "ARCHIVED" })).toThrow();
+    expect(() => parseActivityMetadata("project.member_removed", { memberId: id, tasksUnassigned: -1 })).toThrow();
+  });
+
   it("covers the actions this milestone writes", () => {
     expect([...activityActions].sort()).toEqual(
       [
@@ -132,6 +147,17 @@ describe("parseActivityMetadata", () => {
         "organization.deleted",
         "organization.updated",
         "ownership.transferred",
+        "project.archived",
+        "project.created",
+        "project.lead_changed",
+        "project.member_added",
+        "project.member_removed",
+        "project.restored",
+        "project.updated",
+        "task.assigned",
+        "task.created",
+        "task.status_changed",
+        "task.updated",
       ].sort(),
     );
   });

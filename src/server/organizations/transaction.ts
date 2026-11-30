@@ -49,7 +49,11 @@ async function runMappingOwnerInvariant<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (error) {
-    if (getSqlState(error) === NexusSqlState.organizationWithoutOwner) throw conflict("last_owner");
+    const state = getSqlState(error);
+    if (state === NexusSqlState.organizationWithoutOwner) throw conflict("last_owner");
+    // Likewise for a project that would be left with a lead who is not an
+    // active member: the services hand such projects on first.
+    if (state === NexusSqlState.projectLeadNotActive) throw conflict("leads_projects");
     throw error;
   }
 }

@@ -6,9 +6,15 @@ import { db } from "@/server/db/client";
 import { conflict, forbidden, invalid, rateLimited } from "@/server/errors";
 import { can } from "@/server/rbac/permissions";
 import { MEMBER_STATUSES, ROLES, type MemberStatus, type Role } from "@/server/rbac/roles";
+import { consumeRateLimit, rateLimitKey } from "@/server/security/rate-limit";
 import { assertTenantContext, type TenantContext } from "@/server/tenant/context";
 
-import { ORGANIZATION_CREATION_WINDOW_MS, ORGANIZATIONS_PER_USER_PER_DAY } from "./limits";
+import {
+  ORGANIZATION_CREATION_ACTION,
+  ORGANIZATION_CREATION_PER_IP,
+  ORGANIZATION_CREATION_WINDOW_MS,
+  ORGANIZATIONS_PER_USER_PER_DAY,
+} from "./limits";
 import { withOrganizationLock } from "./transaction";
 
 export interface OrganizationSummary {
@@ -95,6 +101,35 @@ export async function createOrganization(
     if (isUniqueViolation(error)) throw conflict("slug_taken");
     throw error;
   }
+}
+
+/**
+ * `createOrganization` as a request reaches it: behind the per-address limit.
+ *
+ * `clientIp` must be the address established by the trusted resolver
+ * (`requestClientIp`), or null when none could be: never a header value read
+ * directly. Null requests share one bucket.
+ *
+ * The address limit is consumed first and counts every attempt, successful
+ * or not. It is one atomic statement on the `rate_limits` table, keyed by
+ * address and nothing else, so it is shared by every user and every
+ * organization behind that address and needs no lock of its own. An attempt
+ * it refuses never reaches `createOrganization`: it creates nothing and
+ * uses none of the user's daily allowance.
+ */
+export async function createOrganizationForClient(
+  userId: string,
+  input: { name: string; slug: string },
+  clientIp: string | null,
+  options: { now?: Date } = {},
+): Promise<{ slug: string }> {
+  const decision = await consumeRateLimit(
+    rateLimitKey(clientIp, ORGANIZATION_CREATION_ACTION),
+    ORGANIZATION_CREATION_PER_IP,
+    (options.now ?? new Date()).getTime(),
+  );
+  if (!decision.allowed) throw rateLimited();
+  return createOrganization(userId, input, options);
 }
 
 /**
