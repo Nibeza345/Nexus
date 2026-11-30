@@ -124,12 +124,16 @@ export class Fixtures {
     return { id, userId: user.id };
   }
 
-  async department(organizationId: string): Promise<{ id: string; name: string }> {
+  async department(
+    organizationId: string,
+    columns: { name?: string; description?: string | null; managerMemberId?: string | null; archived?: boolean } = {},
+  ): Promise<{ id: string; name: string }> {
     const id = randomUUID();
-    const name = `Dept ${Fixtures.unique()}`;
+    const name = columns.name ?? `Dept ${Fixtures.unique()}`;
     await this.pool.query(
-      `INSERT INTO departments (id, organization_id, name, updated_at) VALUES ($1, $2, $3, now())`,
-      [id, organizationId, name],
+      `INSERT INTO departments (id, organization_id, name, description, manager_member_id, archived_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, now())`,
+      [id, organizationId, name, columns.description ?? null, columns.managerMemberId ?? null, columns.archived ? new Date() : null],
     );
     return { id, name };
   }

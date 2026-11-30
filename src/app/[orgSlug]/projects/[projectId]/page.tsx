@@ -107,7 +107,15 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
           Tasks
         </h2>
 
-        <form method="get" action={base} className="flex flex-wrap items-end gap-2" role="search" aria-label="Filter tasks">
+        <form
+          // Keyed on the current filters so the inputs are rebuilt when the URL changes.
+          key={[search, status, priority, assignee].join("|")}
+          method="get"
+          action={base}
+          className="flex flex-wrap items-end gap-2"
+          role="search"
+          aria-label="Filter tasks"
+        >
           <div className="min-w-40 flex-1 space-y-1">
             <label htmlFor="q" className="text-xs text-muted-foreground">
               Search by title

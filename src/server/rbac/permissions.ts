@@ -18,11 +18,22 @@ export const PERMISSIONS = [
   "members:view_inactive",
   "members:manage",
   "invitations:manage",
+  // The directory is the member list with work profiles: everyone may read
+  // it. Changing it, and managing departments, is for owners and admins.
+  "employees:view",
+  "employees:edit_profile",
+  "departments:view",
+  "departments:manage",
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
 
-const EVERY_MEMBER: readonly Permission[] = ["organization:view", "members:view"];
+const EVERY_MEMBER: readonly Permission[] = [
+  "organization:view",
+  "members:view",
+  "employees:view",
+  "departments:view",
+];
 
 export const ROLE_PERMISSIONS: Record<Role, ReadonlySet<Permission>> = {
   OWNER: new Set(PERMISSIONS),
@@ -32,6 +43,8 @@ export const ROLE_PERMISSIONS: Record<Role, ReadonlySet<Permission>> = {
     "members:view_inactive",
     "members:manage",
     "invitations:manage",
+    "employees:edit_profile",
+    "departments:manage",
   ]),
   MANAGER: new Set(EVERY_MEMBER),
   EMPLOYEE: new Set(EVERY_MEMBER),

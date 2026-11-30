@@ -16,6 +16,7 @@ export const domainErrorReasons = [
   // or that the caller may not see: one answer for all three.
   "project_not_found",
   "task_not_found",
+  "department_not_found",
   // The single answer an invitee gets for an unknown, expired, revoked,
   // declined or already-used invitation.
   "invitation_invalid",
@@ -46,6 +47,9 @@ export const domainErrorReasons = [
   // The member leads one or more projects and cannot stop being active
   // until someone else leads them.
   "leads_projects",
+  "department_name_taken",
+  "department_archived",
+  "department_not_empty",
   // rate_limited
   "rate_limited",
   // invalid
@@ -74,7 +78,8 @@ export const notFound = (
     | "invitation_not_found"
     | "invitation_invalid"
     | "project_not_found"
-    | "task_not_found",
+    | "task_not_found"
+    | "department_not_found",
 ) => new DomainError("not_found", reason);
 export const forbidden = (
   reason:
@@ -103,7 +108,10 @@ export const conflict = (
     | "already_project_member"
     | "project_lead_required"
     | "assignee_not_on_project"
-    | "leads_projects",
+    | "leads_projects"
+    | "department_name_taken"
+    | "department_archived"
+    | "department_not_empty",
 ) => new DomainError("conflict", reason);
 export const invalid = (reason: "invalid_input" | "slug_invalid" | "slug_reserved") =>
   new DomainError("invalid", reason);

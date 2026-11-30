@@ -48,7 +48,17 @@ export default async function ProjectsPage({ params, searchParams }: PageProps<"
       </header>
 
       {/* A plain GET form: filters live in the URL and work without JavaScript. */}
-      <form method="get" action={base} className="flex flex-wrap items-end gap-2" role="search" aria-label="Filter projects">
+      {/* Keyed on the current filters: the inputs are uncontrolled, so without a
+          key a client-side navigation (such as Clear) would leave them showing,
+          and resubmitting, the previous choices. */}
+      <form
+        key={[search, status, archived].join("|")}
+        method="get"
+        action={base}
+        className="flex flex-wrap items-end gap-2"
+        role="search"
+        aria-label="Filter projects"
+      >
         <div className="min-w-40 flex-1 space-y-1">
           <label htmlFor="q" className="text-xs text-muted-foreground">
             Search by name

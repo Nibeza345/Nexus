@@ -129,9 +129,36 @@ describe("parseActivityMetadata", () => {
     expect(() => parseActivityMetadata("project.member_removed", { memberId: id, tasksUnassigned: -1 })).toThrow();
   });
 
+  it("department and employee entries hold ids, reasons and field names; never a job title", () => {
+    const id = "018f2b6c-7a10-7000-8000-000000000001";
+    expect(parseActivityMetadata("department.created", { name: "Finance" })).toEqual({ name: "Finance" });
+    expect(parseActivityMetadata("department.manager_changed", { fromMemberId: id, toMemberId: null, reason: "member_suspended" })).toEqual({
+      fromMemberId: id,
+      toMemberId: null,
+      reason: "member_suspended",
+    });
+    expect(parseActivityMetadata("employee.department_changed", { fromDepartmentId: null, toDepartmentId: id, reason: "assigned" })).toBeDefined();
+    expect(parseActivityMetadata("employee.profile_updated", { fields: ["jobTitle"] })).toEqual({ fields: ["jobTitle"] });
+
+    expect(() => parseActivityMetadata("employee.profile_updated", { fields: ["jobTitle"], jobTitle: "Chief Secret Officer" })).toThrow();
+    expect(() => parseActivityMetadata("employee.profile_updated", { fields: ["role"] })).toThrow();
+    expect(() => parseActivityMetadata("employee.department_changed", { fromDepartmentId: null, toDepartmentId: id, reason: "promoted" })).toThrow();
+    expect(() => parseActivityMetadata("department.manager_changed", { fromMemberId: null, toMemberId: id, reason: "assigned", email: "a@b.c" })).toThrow();
+    expect(() => parseActivityMetadata("department.created", { name: "x".repeat(81) })).toThrow();
+    expect(() => parseActivityMetadata("department.updated", { fields: ["manager"] })).toThrow();
+  });
+
   it("covers the actions this milestone writes", () => {
     expect([...activityActions].sort()).toEqual(
       [
+        "department.archived",
+        "department.created",
+        "department.deleted",
+        "department.manager_changed",
+        "department.restored",
+        "department.updated",
+        "employee.department_changed",
+        "employee.profile_updated",
         "invitation.accepted",
         "invitation.created",
         "invitation.declined",

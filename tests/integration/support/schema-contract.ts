@@ -80,6 +80,22 @@ export const checkConstraints: Record<
     table: "invitations",
     definition: ["send_count >= 1"],
   },
+  departments_name_check: {
+    table: "departments",
+    definition: ["btrim(name) <> ''::text", "char_length(name) <= 80"],
+  },
+  departments_description_check: {
+    table: "departments",
+    definition: ["description IS NULL", "char_length(description) <= 2000"],
+  },
+  departments_archived_without_manager_check: {
+    table: "departments",
+    definition: ["archived_at IS NULL", "manager_member_id IS NULL"],
+  },
+  organization_members_job_title_check: {
+    table: "organization_members",
+    definition: ["job_title IS NULL", "btrim(job_title) <> ''::text", "char_length(job_title) <= 120"],
+  },
   projects_name_check: {
     table: "projects",
     definition: ["btrim(name) <> ''::text", "char_length(name) <= 120"],
@@ -116,6 +132,7 @@ export const triggerFunctions = [
   "nexus_assert_organization_has_owner",
   "nexus_serialize_owner_change",
   "nexus_assert_project_lead_active",
+  "nexus_assert_department_invariants",
 ] as const;
 
 export type TriggerEvent = "INSERT" | "UPDATE" | "DELETE" | "TRUNCATE";
@@ -218,6 +235,27 @@ export const triggers: Record<string, TriggerContract> = {
     timing: "AFTER",
     level: "ROW",
     events: ["UPDATE"],
+    conditional: false,
+    deferred: true,
+  },
+  // Department invariants at commit (migration 5: departments_and_work_profiles):
+  // a manager is an ACTIVE member (NX005); nobody is assigned to an archived
+  // department (NX006).
+  departments_consistent: {
+    table: "departments",
+    function: "nexus_assert_department_invariants",
+    timing: "AFTER",
+    level: "ROW",
+    events: ["INSERT", "UPDATE"],
+    conditional: false,
+    deferred: true,
+  },
+  organization_members_department_consistent: {
+    table: "organization_members",
+    function: "nexus_assert_department_invariants",
+    timing: "AFTER",
+    level: "ROW",
+    events: ["INSERT", "UPDATE"],
     conditional: false,
     deferred: true,
   },

@@ -3,6 +3,8 @@ import "server-only";
 import { slugProblem } from "@/features/organizations/slug";
 import { auth } from "@/server/auth";
 import { db } from "@/server/db/client";
+import { departmentExists } from "@/server/departments/departments";
+import { employeeVisible } from "@/server/employees/employees";
 import { DomainError } from "@/server/errors";
 import { isUuid, loadProject } from "@/server/projects/access";
 
@@ -62,10 +64,12 @@ export async function tenantGate(
 /**
  * Whether the resource named by the rest of the path exists for this member.
  *
- * Only paths that name a project (and optionally a task in it) are checked:
+ * Paths that name one resource inside the organization are checked:
  *
  *   projects/<projectId>[/...]                  the project must be visible
  *   projects/<projectId>/tasks/<taskId>[/...]   and the task must be in it
+ *   departments/<departmentId>[/...]            the department must exist here
+ *   employees/<memberId>[/...]                  the member must be visible
  *
  * Everything else (the organization's own pages, `projects/new`, paths no
  * route matches) passes: there is no further resource to check, and an
@@ -73,6 +77,8 @@ export async function tenantGate(
  */
 async function resourceVisible(context: TenantContext, rest: readonly string[]): Promise<boolean> {
   const [section, projectId, subsection, taskId] = rest;
+  if (section === "departments" && projectId !== undefined) return departmentExists(context, projectId);
+  if (section === "employees" && projectId !== undefined) return employeeVisible(context, projectId);
   if (section !== "projects" || projectId === undefined || projectId === "new") return true;
 
   const organizationId = context.organization.id;

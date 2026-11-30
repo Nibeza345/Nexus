@@ -54,6 +54,10 @@ async function runMappingOwnerInvariant<T>(run: () => Promise<T>): Promise<T> {
     // Likewise for a project that would be left with a lead who is not an
     // active member: the services hand such projects on first.
     if (state === NexusSqlState.projectLeadNotActive) throw conflict("leads_projects");
+    // The services check these first too; this is the database's refusal
+    // reaching us only if one of them ever fails to.
+    if (state === NexusSqlState.departmentManagerNotActive) throw conflict("member_not_active");
+    if (state === NexusSqlState.archivedDepartmentInUse) throw conflict("department_archived");
     throw error;
   }
 }

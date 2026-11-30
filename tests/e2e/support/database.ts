@@ -150,3 +150,48 @@ export async function projectMembers(projectId: string): Promise<string[]> {
   );
   return rows.map((row) => row.email);
 }
+
+export interface DepartmentRow {
+  id: string;
+  name: string;
+  archived: boolean;
+  manager_email: string | null;
+  headcount: number;
+}
+
+/** A department of an organization, by name, with its manager and active headcount. */
+export async function department(slug: string, name: string): Promise<DepartmentRow | undefined> {
+  const [row] = await sql<DepartmentRow>(
+    `SELECT d.id, d.name, d.archived_at IS NOT NULL AS archived, u.email AS manager_email,
+            (SELECT count(*)::int FROM organization_members x WHERE x.department_id = d.id AND x.status = 'ACTIVE') AS headcount
+       FROM departments d
+       JOIN organizations o ON o.id = d.organization_id
+       LEFT JOIN organization_members m ON m.id = d.manager_member_id
+       LEFT JOIN users u ON u.id = m.user_id
+      WHERE o.slug = $1 AND d.name = $2`,
+    [slug, name],
+  );
+  return row;
+}
+
+export interface WorkProfileRow {
+  id: string;
+  role: Role;
+  status: string;
+  job_title: string | null;
+  department: string | null;
+}
+
+/** A member's role, status and work profile in an organization. */
+export async function workProfile(slug: string, email: string): Promise<WorkProfileRow | undefined> {
+  const [row] = await sql<WorkProfileRow>(
+    `SELECT m.id, m.role, m.status, m.job_title, d.name AS department
+       FROM organization_members m
+       JOIN organizations o ON o.id = m.organization_id
+       JOIN users u ON u.id = m.user_id
+       LEFT JOIN departments d ON d.id = m.department_id
+      WHERE o.slug = $1 AND u.email = $2`,
+    [slug, email.toLowerCase()],
+  );
+  return row;
+}

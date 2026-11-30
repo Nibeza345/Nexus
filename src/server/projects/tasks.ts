@@ -2,6 +2,7 @@ import "server-only";
 
 import { recordActivity } from "@/server/audit/activity";
 import { db } from "@/server/db/client";
+import { searchTerm } from "@/server/db/like";
 import { conflict, forbidden, invalid, notFound } from "@/server/errors";
 import { withOrganizationLock, type Tx } from "@/server/organizations/transaction";
 import {
@@ -308,7 +309,7 @@ const toItem = (task: TaskRow, viewer: Viewer): TaskItem => ({
 });
 
 function filterWhere(filter: TaskFilter, viewer: Viewer) {
-  const search = filter.search?.trim().slice(0, 100);
+  const search = searchTerm(filter.search);
   let assignee: { assigneeMemberId: string | null } | Record<string, never> = {};
   if (filter.assignee === "unassigned") assignee = { assigneeMemberId: null };
   else if (filter.assignee === "me") assignee = { assigneeMemberId: viewer.memberId };
@@ -364,7 +365,7 @@ export async function listMyTasks(
   assertTenantContext(context);
   const organizationId = context.organization.id;
   const viewer = viewerFrom(context);
-  const search = filter.search?.trim().slice(0, 100);
+  const search = searchTerm(filter.search);
 
   const tasks = await db().task.findMany({
     where: {

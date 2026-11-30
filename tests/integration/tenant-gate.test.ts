@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { getServerEnv } from "@/lib/env";
 import { db } from "@/server/db/client";
+import { createDepartment, deleteDepartment, setDepartmentArchived } from "@/server/departments/departments";
 import { deleteOrganization } from "@/server/organizations/organizations";
 import { addProjectMember, createProject, removeProjectMember, setProjectArchived } from "@/server/projects/projects";
 import { createTask } from "@/server/projects/tasks";
@@ -275,5 +276,70 @@ describe("projects and tasks named in the path", () => {
 
     expect(await s.gate("projects", s.projectId)).toBe("not_found");
     expect(await s.gate()).toBe("not_found");
+  });
+});
+describe("departments and employees named in the path", () => {
+  async function setup() {
+    const viewer = await signedIn();
+    const owner = await createUser("Owner");
+    const org = await createOrg(owner);
+    const ownerContext = await contextFor(owner, org.slug);
+    const member = await addMember(org.id, "EMPLOYEE", "ACTIVE", viewer.user);
+    const { id: departmentId } = await createDepartment(ownerContext, { name: "Gate Department", description: null, managerMemberId: null });
+    const gate = (...rest: string[]) => tenantGate(viewer.headers, org.slug, rest);
+    return { viewer, org, ownerContext, member, departmentId, gate };
+  }
+
+  it("a department of the organization is found by every member; anything else is not", async () => {
+    const s = await setup();
+    const other = await setup();
+
+    expect(await s.gate("departments")).toBe("member");
+    expect(await s.gate("departments", s.departmentId)).toBe("member");
+    for (const id of [other.departmentId, randomUUID(), "not-a-department", "", "'; DROP TABLE departments;--", s.org.id]) {
+      expect(await s.gate("departments", id), JSON.stringify(id)).toBe("not_found");
+    }
+    // Archived departments stay readable; deleted ones are gone.
+    await setDepartmentArchived(s.ownerContext, s.departmentId, true);
+    expect(await s.gate("departments", s.departmentId)).toBe("member");
+    await deleteDepartment(s.ownerContext, s.departmentId);
+    expect(await s.gate("departments", s.departmentId)).toBe("not_found");
+  });
+
+  it("an employee page exists for members the viewer may see, in this organization only", async () => {
+    const s = await setup();
+    const other = await setup();
+    const suspended = await addMember(s.org.id, "EMPLOYEE", "SUSPENDED");
+    const removed = await addMember(s.org.id, "EMPLOYEE", "REMOVED");
+
+    expect(await s.gate("employees")).toBe("member");
+    expect(await s.gate("employees", s.member.memberId)).toBe("member");
+    expect(await s.gate("employees", s.org.owner.memberId)).toBe("member");
+    for (const id of [other.member.memberId, other.org.owner.memberId, randomUUID(), "me", s.viewer.user.id, suspended.memberId, removed.memberId]) {
+      expect(await s.gate("employees", id), id).toBe("not_found");
+    }
+    // The same viewer as an admin may see inactive members.
+    await db().organizationMember.update({ where: { id: s.member.memberId }, data: { role: "ADMIN" } });
+    expect(await s.gate("employees", suspended.memberId)).toBe("member");
+    expect(await s.gate("employees", removed.memberId)).toBe("member");
+    expect(await s.gate("employees", other.member.memberId)).toBe("not_found");
+  });
+
+  it("once suspended or removed, the viewer loses the directory and the departments with the organization", async () => {
+    const s = await setup();
+    for (const status of ["SUSPENDED", "REMOVED"] as const) {
+      await db().organizationMember.update({ where: { id: s.member.memberId }, data: { status } });
+      for (const rest of [["employees"], ["employees", s.org.owner.memberId], ["departments"], ["departments", s.departmentId]]) {
+        expect(await s.gate(...rest), `${status} ${rest.join("/")}`).toBe("not_found");
+      }
+    }
+  });
+
+  it("signed out, every one of these paths leads to sign-in", async () => {
+    const s = await setup();
+    const anonymous = new Headers();
+    for (const rest of [["employees", s.member.memberId], ["employees", randomUUID()], ["departments", s.departmentId], ["departments", randomUUID()]]) {
+      expect(await tenantGate(anonymous, s.org.slug, rest)).toBe("signed_out");
+    }
   });
 });

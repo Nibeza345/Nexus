@@ -71,6 +71,25 @@ const metadataSchemas = {
   }),
   "task.assigned": z.strictObject({ assigneeMemberId: z.uuid().nullable() }),
   "task.status_changed": z.strictObject({ from: z.enum(TASK_STATUSES), to: z.enum(TASK_STATUSES) }),
+  // Departments and work profiles. A department's name is structural, like
+  // an organization's, and is recorded when it is created or deleted so the
+  // history stays readable after the row is gone. Job titles are not.
+  "department.created": z.strictObject({ name: z.string().max(80) }),
+  "department.updated": z.strictObject({ fields: z.array(z.enum(["name", "description"])).min(1) }),
+  "department.manager_changed": z.strictObject({
+    fromMemberId: z.uuid().nullable(),
+    toMemberId: z.uuid().nullable(),
+    reason: z.enum(["assigned", "member_suspended", "member_removed", "member_left", "department_archived"]),
+  }),
+  "department.archived": z.strictObject({}),
+  "department.restored": z.strictObject({}),
+  "department.deleted": z.strictObject({ name: z.string().max(80) }),
+  "employee.profile_updated": z.strictObject({ fields: z.array(z.enum(["jobTitle"])).min(1) }),
+  "employee.department_changed": z.strictObject({
+    fromDepartmentId: z.uuid().nullable(),
+    toDepartmentId: z.uuid().nullable(),
+    reason: z.enum(["assigned", "member_removed", "member_left"]),
+  }),
 } as const;
 
 export type ActivityAction = keyof typeof metadataSchemas;
@@ -109,7 +128,7 @@ export interface ActivityEntry<A extends ActivityAction> {
   /** The member who acted. Null only for actions taken by the system. */
   actorMemberId: string | null;
   action: A;
-  entityType: "organization" | "member" | "invitation" | "project" | "task";
+  entityType: "organization" | "member" | "invitation" | "project" | "task" | "department";
   entityId: string;
   metadata: ActivityMetadata<A>;
 }

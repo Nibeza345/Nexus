@@ -27,6 +27,10 @@ export const reasonMessages: Record<DomainErrorReason, string> = {
   already_project_member: "That person is already on this project.",
   project_lead_required: "The project lead cannot be removed. Choose another lead first.",
   assignee_not_on_project: "Tasks can only be assigned to people on the project.",
+  department_not_found: "That department could not be found.",
+  department_name_taken: "This organization already has a department with that name.",
+  department_archived: "This department is archived. Restore it to make changes or assign people to it.",
+  department_not_empty: "People are still assigned to this department. Move them to another department first.",
   leads_projects:
     "This person leads one or more projects. An owner or admin must choose another lead for them first.",
   insufficient_role: "Your role does not allow this.",

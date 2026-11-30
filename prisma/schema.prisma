@@ -232,6 +232,8 @@ model Organization {
   @@map("organizations")
 }
 
+/// Hand-written constraint: job_title, when set, is not blank and at most
+/// 120 characters.
 /// A user's membership of an organization. This is the "employee" record:
 /// it is deactivated (status), never deleted, so history keeps its author.
 model OrganizationMember {
@@ -251,10 +253,11 @@ model OrganizationMember {
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   user         User         @relation(fields: [userId], references: [id], onDelete: Restrict)
-  department   Department?  @relation(fields: [organizationId, departmentId], references: [organizationId, id], onDelete: Restrict)
+  department   Department?  @relation("DepartmentMembers", fields: [organizationId, departmentId], references: [organizationId, id], onDelete: Restrict)
 
-  invitationsSent Invitation[]
-  activityLogs    ActivityLog[]
+  departmentsManaged Department[]  @relation("DepartmentManager")
+  invitationsSent    Invitation[]
+  activityLogs       ActivityLog[]
 
   projectsLed         Project[]       @relation("ProjectLead")
   projectsCreated     Project[]       @relation("ProjectCreator")
@@ -267,22 +270,36 @@ model OrganizationMember {
   @@index([userId])
   @@index([organizationId, status])
   @@index([organizationId, departmentId])
+  @@index([organizationId, joinedAt])
   @@map("organization_members")
 }
 
+/// Hand-written constraints: name is not blank and at most 80 characters,
+/// and unique within the organization ignoring case; an archived department
+/// has no manager. Deferred constraint triggers (migration
+/// departments_and_work_profiles) add: the manager is an ACTIVE member, and
+/// no member is assigned to an archived department.
+/// The manager is organizational information only. It grants no permission.
 model Department {
-  id             String   @id @default(uuid(7)) @db.Uuid
-  organizationId String   @map("organization_id") @db.Uuid
-  name           String
-  description    String?
-  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id              String    @id @default(uuid(7)) @db.Uuid
+  organizationId  String    @map("organization_id") @db.Uuid
+  name            String
+  description     String?
+  /// Null means the department has no manager.
+  managerMemberId String?   @map("manager_member_id") @db.Uuid
+  /// Set while the department is archived: no new assignments, no manager.
+  archivedAt      DateTime? @map("archived_at") @db.Timestamptz(3)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   organization Organization         @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  members      OrganizationMember[]
+  manager      OrganizationMember?  @relation("DepartmentManager", fields: [organizationId, managerMemberId], references: [organizationId, id], onDelete: Restrict)
+  members      OrganizationMember[] @relation("DepartmentMembers")
 
   @@unique([organizationId, name])
   @@unique([organizationId, id])
+  @@index([organizationId, managerMemberId])
+  @@index([organizationId, archivedAt])
   @@map("departments")
 }
 

@@ -2,6 +2,7 @@ import "server-only";
 
 import { recordActivity } from "@/server/audit/activity";
 import { db } from "@/server/db/client";
+import { searchTerm } from "@/server/db/like";
 import { conflict, forbidden, invalid, notFound } from "@/server/errors";
 import { withOrganizationLock, type Tx } from "@/server/organizations/transaction";
 import {
@@ -338,7 +339,7 @@ export async function removeProjectMember(context: TenantContext, projectId: str
 export async function listProjects(context: TenantContext, filter: ProjectFilter = {}): Promise<ProjectListItem[]> {
   assertTenantContext(context);
   const organizationId = context.organization.id;
-  const search = filter.search?.trim().slice(0, 100);
+  const search = searchTerm(filter.search);
 
   const projects = await db().project.findMany({
     where: {

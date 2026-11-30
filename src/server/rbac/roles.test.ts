@@ -398,6 +398,10 @@ describe("permissions", () => {
     "members:view_inactive": [true, true, false, false],
     "members:manage": [true, true, false, false],
     "invitations:manage": [true, true, false, false],
+    "employees:view": [true, true, true, true],
+    "employees:edit_profile": [true, true, false, false],
+    "departments:view": [true, true, true, true],
+    "departments:manage": [true, true, false, false],
   };
 
   it.each(PERMISSIONS)("%s", (permission) => {

@@ -12,6 +12,8 @@ export function OrganizationNav({ slug }: { slug: string }) {
     { href: `/${slug}`, label: "Overview" },
     { href: `/${slug}/projects`, label: "Projects" },
     { href: `/${slug}/tasks`, label: "My tasks" },
+    { href: `/${slug}/employees`, label: "Employees" },
+    { href: `/${slug}/departments`, label: "Departments" },
     { href: `/${slug}/members`, label: "Members" },
     { href: `/${slug}/settings`, label: "Settings" },
   ];

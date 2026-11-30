@@ -38,7 +38,15 @@ export default async function MyTasksPage({ params, searchParams }: PageProps<"/
         </p>
       </header>
 
-      <form method="get" action={base} className="flex flex-wrap items-end gap-2" role="search" aria-label="Filter my tasks">
+      <form
+        // Keyed on the current filters so the inputs are rebuilt when the URL changes.
+        key={[search, includeClosed].join("|")}
+        method="get"
+        action={base}
+        className="flex flex-wrap items-end gap-2"
+        role="search"
+        aria-label="Filter my tasks"
+      >
         <div className="min-w-40 flex-1 space-y-1">
           <label htmlFor="q" className="text-xs text-muted-foreground">
             Search by title

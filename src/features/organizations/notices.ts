@@ -28,6 +28,12 @@ export const organizationNotices = {
   "task-created": "Task created.",
   "task-saved": "Task saved.",
   "task-status-changed": "Task status updated.",
+  "department-created": "Department created.",
+  "department-saved": "Department saved.",
+  "department-archived": "Department archived.",
+  "department-restored": "Department restored.",
+  "department-deleted": "Department deleted.",
+  "employee-saved": "Work profile saved.",
   joined: "You have joined the organization.",
   "already-member": "You were already a member of this organization. Your role has not changed.",
 } as const;

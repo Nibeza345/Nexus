@@ -15,6 +15,7 @@ import {
   type MemberStatus,
   type Role,
 } from "@/server/rbac/roles";
+import { clearWorkProfile, releaseManagedDepartments } from "@/server/departments/lifecycle";
 import { countLedProjects, reassignLedProjects, removeFromAllProjects } from "@/server/projects/lead";
 import { assertTenantContext, type TenantContext } from "@/server/tenant/context";
 
@@ -128,6 +129,15 @@ async function manageMember(
     // who can then choose a permanent lead. Suspension stays immediate.
     if (action.type === "suspend" || action.type === "remove") {
       await reassignLedProjects(tx, organizationId, target.memberId, actor.memberId);
+      // A department's manager must be an active member too. Nobody is
+      // appointed in their place: the department is left without a manager.
+      await releaseManagedDepartments(
+        tx,
+        organizationId,
+        target.memberId,
+        actor.memberId,
+        action.type === "suspend" ? "member_suspended" : "member_removed",
+      );
     }
 
     switch (action.type) {
@@ -152,6 +162,9 @@ async function manageMember(
         // Off every project first: project membership does not outlive
         // membership of the organization.
         await removeFromAllProjects(tx, organizationId, target.memberId, actor.memberId);
+        // Their department and job title go with them: someone invited back
+        // later starts with an empty work profile.
+        await clearWorkProfile(tx, organizationId, target.memberId, actor.memberId, "member_removed");
         await tx.organizationMember.update({ where, data: { status: "REMOVED", removedAt: new Date() } });
         await recordActivity(tx, { ...audit, action: "member.removed", metadata: { role: target.role } });
         break;
@@ -187,6 +200,8 @@ export async function leaveOrganization(context: TenantContext): Promise<void> {
     // projects: an owner or admin chooses another lead first.
     if ((await countLedProjects(tx, organizationId, actor.memberId)) > 0) throw conflict("leads_projects");
     await removeFromAllProjects(tx, organizationId, actor.memberId, actor.memberId);
+    await releaseManagedDepartments(tx, organizationId, actor.memberId, actor.memberId, "member_left");
+    await clearWorkProfile(tx, organizationId, actor.memberId, actor.memberId, "member_left");
 
     await tx.organizationMember.update({
       where: { organizationId_id: { organizationId, id: actor.memberId } },
