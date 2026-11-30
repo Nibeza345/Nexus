@@ -1,0 +1,234 @@
+import "server-only";
+
+import { recordActivity } from "@/server/audit/activity";
+import { db } from "@/server/db/client";
+import { conflict, DomainError, forbidden, notFound } from "@/server/errors";
+import { can } from "@/server/rbac/permissions";
+import {
+  decideLeave,
+  decideMemberAction,
+  decideOwnershipTransfer,
+  ROLE_AFTER_TRANSFER,
+  type Decision,
+  type MemberAction,
+  type MemberSnapshot,
+  type MemberStatus,
+  type Role,
+} from "@/server/rbac/roles";
+import { assertTenantContext, type TenantContext } from "@/server/tenant/context";
+
+import { countActiveOwners, withOrganizationLock, type Tx } from "./transaction";
+
+export interface MemberListItem {
+  id: string;
+  name: string;
+  email: string;
+  role: Role;
+  status: MemberStatus;
+  jobTitle: string | null;
+  joinedAt: Date;
+  isSelf: boolean;
+}
+
+/**
+ * The member directory. Everyone sees active members; suspended and removed
+ * ones are shown only to roles that can manage membership.
+ */
+export async function listMembers(context: TenantContext): Promise<MemberListItem[]> {
+  assertTenantContext(context);
+  if (!can(context.role, "members:view")) throw forbidden("insufficient_role");
+  const includeInactive = can(context.role, "members:view_inactive");
+
+  const members = await db().organizationMember.findMany({
+    where: {
+      organizationId: context.organization.id,
+      ...(includeInactive ? {} : { status: "ACTIVE" }),
+    },
+    select: {
+      id: true,
+      role: true,
+      status: true,
+      jobTitle: true,
+      joinedAt: true,
+      user: { select: { name: true, email: true } },
+    },
+    // Active first, then by rank (the enum is declared owner-first), then by name.
+    orderBy: [{ status: "asc" }, { role: "asc" }, { user: { name: "asc" } }],
+  });
+
+  return members.map((member) => ({
+    id: member.id,
+    name: member.user.name,
+    email: member.user.email,
+    role: member.role,
+    status: member.status,
+    jobTitle: member.jobTitle,
+    joinedAt: member.joinedAt,
+    isSelf: member.id === context.membership.id,
+  }));
+}
+
+/** Turns a rule's denial into the matching domain error. */
+function enforce(decision: Decision): void {
+  if (decision.allowed) return;
+  switch (decision.reason) {
+    case "insufficient_role":
+    case "self_action":
+      throw forbidden(decision.reason);
+    default:
+      throw conflict(decision.reason);
+  }
+}
+
+/**
+ * Loads a member of the context's organization, under the organization lock.
+ *
+ * The lookup key is (organizationId, memberId) with the organization taken
+ * from the verified context. A member id that belongs to another
+ * organization simply does not match, and is reported exactly like an id
+ * that does not exist.
+ */
+async function loadTarget(tx: Tx, organizationId: string, memberId: string): Promise<MemberSnapshot> {
+  const target = await tx.organizationMember.findUnique({
+    where: { organizationId_id: { organizationId, id: memberId } },
+    select: { id: true, role: true, status: true },
+  });
+  if (!target) throw notFound("member_not_found");
+  return { memberId: target.id, role: target.role, status: target.status };
+}
+
+async function manageMember(
+  context: TenantContext,
+  targetMemberId: string,
+  action: MemberAction,
+): Promise<void> {
+  await withOrganizationLock(context, async (tx, actor) => {
+    const organizationId = context.organization.id;
+    // Gate first: someone who may not manage members learns nothing about
+    // whether the target exists.
+    if (!can(actor.role, "members:manage")) throw forbidden("insufficient_role");
+
+    const target = await loadTarget(tx, organizationId, targetMemberId);
+    enforce(
+      decideMemberAction({
+        actor,
+        target,
+        action,
+        activeOwnerCount: await countActiveOwners(tx, organizationId),
+      }),
+    );
+
+    const where = { organizationId_id: { organizationId, id: target.memberId } };
+    const audit = { organizationId, actorMemberId: actor.memberId, entityType: "member", entityId: target.memberId } as const;
+
+    switch (action.type) {
+      case "change_role":
+        await tx.organizationMember.update({ where, data: { role: action.newRole } });
+        await recordActivity(tx, {
+          ...audit,
+          action: "member.role_changed",
+          metadata: { from: target.role, to: action.newRole },
+        });
+        break;
+      case "suspend":
+        await tx.organizationMember.update({ where, data: { status: "SUSPENDED" } });
+        await recordActivity(tx, { ...audit, action: "member.suspended", metadata: { role: target.role } });
+        break;
+      case "reactivate":
+        await tx.organizationMember.update({ where, data: { status: "ACTIVE" } });
+        await recordActivity(tx, { ...audit, action: "member.reactivated", metadata: { role: target.role } });
+        break;
+      case "remove":
+        // Deactivated, never deleted: their past actions keep an author.
+        await tx.organizationMember.update({ where, data: { status: "REMOVED", removedAt: new Date() } });
+        await recordActivity(tx, { ...audit, action: "member.removed", metadata: { role: target.role } });
+        break;
+    }
+  });
+}
+
+export function changeMemberRole(context: TenantContext, memberId: string, newRole: Role): Promise<void> {
+  return manageMember(context, memberId, { type: "change_role", newRole });
+}
+
+export function suspendMember(context: TenantContext, memberId: string): Promise<void> {
+  return manageMember(context, memberId, { type: "suspend" });
+}
+
+export function reactivateMember(context: TenantContext, memberId: string): Promise<void> {
+  return manageMember(context, memberId, { type: "reactivate" });
+}
+
+export function removeMember(context: TenantContext, memberId: string): Promise<void> {
+  return manageMember(context, memberId, { type: "remove" });
+}
+
+/**
+ * The caller leaves the organization. Refused for the last active owner,
+ * who must transfer ownership (or delete the organization) first.
+ */
+export async function leaveOrganization(context: TenantContext): Promise<void> {
+  await withOrganizationLock(context, async (tx, actor) => {
+    const organizationId = context.organization.id;
+    enforce(decideLeave({ actor, activeOwnerCount: await countActiveOwners(tx, organizationId) }));
+
+    await tx.organizationMember.update({
+      where: { organizationId_id: { organizationId, id: actor.memberId } },
+      data: { status: "REMOVED", removedAt: new Date() },
+    });
+    await recordActivity(tx, {
+      organizationId,
+      actorMemberId: actor.memberId,
+      action: "member.left",
+      entityType: "member",
+      entityId: actor.memberId,
+      metadata: { role: actor.role },
+    });
+  });
+}
+
+/**
+ * Hands ownership to another active member: the target becomes OWNER and the
+ * caller becomes ADMIN, in one transaction. This is the only way an owner's
+ * own role changes, and at no point is the organization without an owner.
+ */
+export async function transferOwnership(context: TenantContext, targetMemberId: string): Promise<void> {
+  await withOrganizationLock(context, async (tx, actor) => {
+    const organizationId = context.organization.id;
+    if (!can(actor.role, "organization:transfer_ownership")) throw forbidden("insufficient_role");
+
+    const target = await loadTarget(tx, organizationId, targetMemberId);
+    enforce(decideOwnershipTransfer({ actor, target }));
+
+    // Promote first, then demote: even between the two statements there is
+    // at least one owner.
+    if (target.role !== "OWNER") {
+      await tx.organizationMember.update({
+        where: { organizationId_id: { organizationId, id: target.memberId } },
+        data: { role: "OWNER" },
+      });
+    }
+    await tx.organizationMember.update({
+      where: { organizationId_id: { organizationId, id: actor.memberId } },
+      data: { role: ROLE_AFTER_TRANSFER },
+    });
+
+    // Defence in depth: assert the invariant before committing.
+    if ((await countActiveOwners(tx, organizationId)) < 1) {
+      throw new DomainError("conflict", "last_owner");
+    }
+
+    await recordActivity(tx, {
+      organizationId,
+      actorMemberId: actor.memberId,
+      action: "ownership.transferred",
+      entityType: "member",
+      entityId: target.memberId,
+      metadata: {
+        previousOwnerMemberId: actor.memberId,
+        previousOwnerNewRole: ROLE_AFTER_TRANSFER,
+        newOwnerPreviousRole: target.role,
+      },
+    });
+  });
+}

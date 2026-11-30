@@ -1,36 +1,692 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# NEXUS — Business Operations Platform
 
-## Getting Started
+A multi-tenant SaaS platform for running an organization: people, projects,
+tasks, invoices, expenses and analytics, with role-based access control and
+strict per-organization data isolation.
 
-First, run the development server:
+> **Status:** Phase 1 (foundation) complete. Phase 2 in progress: database
+> schema, authentication, and tenant context with organizations and
+> role-based access are done; invitations are next. See [Roadmap](#roadmap).
+
+## Stack
+
+| Area       | Choice                                                    |
+| ---------- | --------------------------------------------------------- |
+| Framework  | Next.js 16 (App Router, Cache Components), React 19       |
+| Language   | TypeScript 6, strict + `noUncheckedIndexedAccess`         |
+| UI         | Tailwind CSS 4, shadcn/ui (Base UI), Lucide               |
+| Database   | PostgreSQL 17, Prisma 7 with the `pg` driver adapter      |
+| Auth       | Better Auth 1.7 (identity only), Argon2id, Nodemailer     |
+| Validation | Zod 4                                                     |
+| Testing    | Vitest 5 (unit), Playwright (end-to-end)                  |
+| Runtime    | Node.js 24 LTS                                            |
+
+### Version decisions worth knowing
+
+- **Prisma is pinned to 7.x.** npm's `latest` tag pointed at an 8.0 release
+  candidate when the project started.
+- **TypeScript is pinned to 6.0.** `typescript-eslint` does not yet support
+  TypeScript 7.
+- **ESLint stays on 9.** The plugins bundled with `eslint-config-next` do not
+  yet declare support for ESLint 10.
+- **Better Auth instead of Auth.js.** Auth.js v5 never left beta and its
+  Credentials provider cannot use database sessions. Better Auth handles
+  identity only; organizations, membership and RBAC are implemented in this
+  codebase.
+
+## Getting started
+
+Prerequisites: Node.js 24 (`nvm use` reads `.nvmrc`), Docker Desktop.
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+cp .env.example .env     # development defaults work as-is
+npm install              # also generates the Prisma client
+npm run services:up      # starts PostgreSQL and Mailpit in Docker
+npm run db:deploy        # applies the migrations
+npm run dev              # http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Verify it works:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+- <http://localhost:3000> shows **Database: Connected** under System status.
+- <http://localhost:3000/api/health> returns `{"status":"ok","database":"up",...}`.
+- <http://localhost:3000/design-system> shows the design tokens and components;
+  the theme menu in the header switches light, dark and system.
+- <http://localhost:3000/sign-up> creates an account. The confirmation email
+  lands in Mailpit at <http://localhost:8026>; nothing is sent to real
+  addresses in development. After confirming you can create an organization.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+The database listens on host port **5434** (not 5432) to avoid clashing with
+other PostgreSQL instances. Change `POSTGRES_PORT` and `DATABASE_URL` in
+`.env` together if you need a different port.
 
-## Learn More
+## Scripts
 
-To learn more about Next.js, take a look at the following resources:
+| Command               | Purpose                                              |
+| --------------------- | ---------------------------------------------------- |
+| `npm run dev`         | Development server                                   |
+| `npm run build`       | Production build                                     |
+| `npm run start`       | Serve the production build                           |
+| `npm run lint`        | ESLint                                               |
+| `npm run typecheck`   | Generate route types, then `tsc --noEmit`            |
+| `npm run test`        | Unit tests (Vitest, no database)                     |
+| `npm run test:integration` | Integration tests against a real PostgreSQL database |
+| `npm run test:e2e`    | End-to-end tests against a production build          |
+| `npm run check`       | Lint + typecheck + unit tests                        |
+| `npm run services:up` | Start PostgreSQL and Mailpit                         |
+| `npm run services:down` | Stop them (data is kept in a Docker volume)        |
+| `npm run db:up`       | Start PostgreSQL only                                |
+| `npm run db:down`     | Stop all containers                                  |
+| `npm run db:validate` | Validate `schema.prisma`                             |
+| `npm run db:migrate`  | Create a migration in development (see below)        |
+| `npm run db:deploy`   | Apply pending migrations (local, CI, production)     |
+| `npm run db:status`   | Show applied and pending migrations                  |
+| `npm run db:studio`   | Prisma Studio                                        |
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Testing
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+| Suite       | Location                 | Needs               | What it covers |
+| ----------- | ------------------------ | ------------------- | -------------- |
+| Unit        | `src/**/*.test.ts`       | nothing             | Pure logic |
+| Integration | `tests/integration/`     | `npm run db:up`     | The schema, constraints and triggers, and every service (organizations, members, invitations, limits) with its concurrency and cross-tenant cases, on a real database |
+| End-to-end  | `tests/e2e/`             | `npm run services:up` | A production build in a browser, with real emails read from Mailpit |
 
-## Deploy on Vercel
+Integration tests never touch the development database. Before each run they
+drop and recreate a separate database named after yours with a `_test` suffix
+(`nexus_test`), then build it with `prisma migrate deploy`, so every run also
+proves that the migrations work from an empty database. The suffix is
+enforced in code.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+End-to-end tests are just as isolated: they build the app, serve it on port
+3100, and use their own database (`nexus_e2e`), also rebuilt every run. They
+need, the first time, `npx playwright install chromium`.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## Environment variables
+
+All server configuration is declared and validated in
+[`src/lib/env.ts`](src/lib/env.ts). A missing or malformed variable fails with
+a message naming every problem. Validation runs when the server starts
+([`src/instrumentation.ts`](src/instrumentation.ts)), so a misconfigured
+deployment exits immediately instead of failing on its first request.
+`next build` needs no runtime configuration. `.env.example` is the documented
+template; `.env` is git-ignored.
+
+| Variable            | Used by            | Notes                                  |
+| ------------------- | ------------------ | -------------------------------------- |
+| `APP_URL`           | app                | Public base URL, no trailing slash. Must be https in production (except localhost) |
+| `DATABASE_URL`      | app, Prisma CLI    | `postgresql://` connection string      |
+| `AUTH_SECRET`       | app                | Signs sessions and verification links; 32+ characters. The example value is refused in production |
+| `AUTH_PROXY_SECRET` | app                | Secret your reverse proxy sends; 32+ characters. See [Client IP and reverse proxies](#client-ip-and-reverse-proxies) |
+| `AUTH_TRUSTED_PROXIES` | app             | Proxy IPs or CIDR ranges |
+| `AUTH_IP_HEADER`    | app                | Header carrying the client IP. Default `x-forwarded-for`. Production requires at least one of these three |
+| `SMTP_HOST`, `SMTP_PORT` | app           | Default to Mailpit in development; required in production |
+| `SMTP_USER`, `SMTP_PASSWORD` | app       | Optional; set both or neither          |
+| `SMTP_SECURE`       | app                | `true` for implicit TLS (port 465)     |
+| `EMAIL_FROM`        | app                | Sender address; required in production |
+| `POSTGRES_USER`     | docker-compose     | Local database only                    |
+| `POSTGRES_PASSWORD` | docker-compose     | Local database only                    |
+| `POSTGRES_DB`       | docker-compose     | Local database only                    |
+| `POSTGRES_PORT`     | docker-compose     | Host port, default 5434                |
+
+## Authentication
+
+Better Auth handles identity only: credentials, sessions, email verification
+and password reset. Organizations, membership and permissions are NEXUS code
+(later milestones). The whole configuration is one function,
+[`createAuthOptions`](src/server/auth/options.ts), which the integration
+tests run unchanged against a real database.
+
+| Area | Behaviour |
+| ---- | --------- |
+| Passwords | Argon2id (19 MiB, 2 iterations). 12 to 128 characters, no composition rules |
+| Registration | No session until the email is confirmed. Registering an existing address gives the same response and emails the real owner instead |
+| Email verification | The emailed link opens a page with a button; the address is confirmed on that POST, never on a GET. Better Auth's own `GET /api/auth/verify-email` is disabled (404), so a mail scanner that fetches links, or even calls the auth API with the token, changes nothing |
+| Sign-in | A wrong password and an unknown email are indistinguishable |
+| Sessions | Database-backed, 7 days, sliding. No cookie cache, so revocation is immediate. Listed and revocable per device |
+| Cookies | `HttpOnly`, `SameSite=Lax`, `Path=/`; over https also `Secure` with the `__Secure-` name prefix |
+| Password reset | Token stored as a SHA-256 digest, valid 1 hour, single use. Reset revokes every session, atomically with the password write |
+| Password change | Requires the current password and always signs out other devices |
+| Rate limiting | Per client IP and endpoint, counted in PostgreSQL so it holds across instances. Sign-in: 5 per minute. No per-account lockout, by decision: it would let an attacker lock a user out |
+| Browser state | Password fields clear themselves when their page is left. After sign-out, expiry or revocation, the signed-out page reloads the document so no signed-in page remains in memory |
+| CSRF | Origin checks on every state-changing request, enabled in all environments |
+| Errors | Mapped to a closed list of messages. No library, database or stack detail reaches a client |
+
+**How requests flow.** Forms post to Server Actions
+([`src/features/auth/actions.ts`](src/features/auth/actions.ts)), which
+validate with Zod and call `dispatchAuth()`. That function sends the request
+through Better Auth's HTTP handler in-process rather than calling its API
+directly, because the handler is where rate limiting, origin checks and
+request hooks run. The same handler is also served at `/api/auth/*`. Both
+paths enter through `authHandler()`, which attributes the request to a client
+address first. The one exception is confirming an email, which is a
+server-side call from the confirmation page's action and has no HTTP route.
+
+**Reading the session.** Use `getSession()` or `requireSession()` from
+[`src/server/auth/session.ts`](src/server/auth/session.ts). They check the
+database on every request and never expose the session token. Because they
+read request headers, a component that calls them must render inside
+`<Suspense>`. `src/proxy.ts` redirects requests that have no session cookie
+at all, as a shortcut; it is not the security boundary.
+
+### Client IP and reverse proxies
+
+Rate limits are per client IP address, and the same address is recorded on
+each session. The application has to be told where that address comes from,
+because it cannot find out for itself:
+
+- It never sees the TCP connection. Next.js fills `X-Forwarded-For` from the
+  socket **only when the header is absent**. If a client sends the header,
+  Next.js passes the client's value through unchanged.
+- So a forwarded header is client input unless something in front of the app
+  controls it.
+
+NEXUS therefore resolves the address itself
+([`src/server/auth/client-ip.ts`](src/server/auth/client-ip.ts)) and only
+uses an address the configured trust model vouches for. Anything else is
+"unattributed": every client-supplied IP header is dropped and all
+unattributed requests share **one** rate-limit bucket, so a client that
+cannot be identified can never give itself a fresh bucket.
+
+| Setting | Meaning |
+| ------- | ------- |
+| `AUTH_PROXY_SECRET` | A secret your proxy adds as `X-Nexus-Proxy-Secret`. The IP header is believed only on requests that carry it. **The only setting that stops a client who reaches the app directly, bypassing the proxy.** Recommended |
+| `AUTH_TRUSTED_PROXIES` | Addresses or CIDR ranges of your proxies. The client is the right-most entry in the header that is not one of them, so entries a client forged in front are ignored. Needed when the proxy appends to the header or there is more than one proxy |
+| `AUTH_IP_HEADER` | The header to read. Default `x-forwarded-for`. Set it to your platform's header (for example `cf-connecting-ip`) when the platform overwrites one |
+
+**In production at least one of these must be set, or the application
+refuses to start.** That is deliberate: the alternative would be to silently
+trust whatever a client sends. An invalid entry in `AUTH_TRUSTED_PROXIES`
+(a typo, a hostname) also stops startup rather than being ignored.
+
+What each configuration does and does not guarantee:
+
+| Configuration | A client forges entries in the header | A client connects directly to the app |
+| ------------- | -------------------------------------- | -------------------------------------- |
+| Nothing (development only) | A single forged address is accepted | Accepted |
+| `AUTH_TRUSTED_PROXIES` | Ignored | **Not detected.** Block direct access at the network level |
+| `AUTH_PROXY_SECRET` | Ignored if the proxy overwrites the header; otherwise combine with trusted proxies | Unattributed: shares the single bucket |
+| Both | Ignored | Unattributed |
+
+Malformed values (`203.0.113.7:443`, a hostname, a list with one bad entry)
+are never trusted, with any configuration.
+
+#### Example: nginx in front of the app
+
+The usual deployment: nginx terminates TLS and proxies to the Next.js server
+on a private port. This configuration overwrites the header with the address
+nginx itself saw and adds the secret, so the client address is correct and
+cannot be forged, whether a client tampers with headers or reaches the app
+port some other way.
+
+```nginx
+upstream nexus {
+  server 127.0.0.1:3000;
+}
+
+server {
+  listen 443 ssl;
+  server_name nexus.example.com;
+  # ssl_certificate ...; ssl_certificate_key ...;
+
+  location / {
+    proxy_pass http://nexus;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+
+    # Overwrite, never append: $remote_addr is the peer nginx accepted the
+    # connection from, which a client cannot influence.
+    proxy_set_header X-Forwarded-For $remote_addr;
+
+    # Proves to the app that the request came through this proxy.
+    proxy_set_header X-Nexus-Proxy-Secret "paste-the-same-value-as-AUTH_PROXY_SECRET";
+  }
+}
+```
+
+```bash
+# Application environment
+APP_URL=https://nexus.example.com
+AUTH_PROXY_SECRET=<openssl rand -base64 32>   # same value as in nginx
+# AUTH_IP_HEADER defaults to x-forwarded-for
+```
+
+Also bind the app to a private interface (`next start --hostname 127.0.0.1`)
+or firewall its port. The secret makes a direct connection harmless for rate
+limiting, but there is no reason to expose the port at all.
+
+Variations:
+
+- **nginx appends** (`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`),
+  or nginx sits behind a load balancer: set `AUTH_TRUSTED_PROXIES` to the
+  proxy and load balancer addresses, e.g. `10.0.0.0/8`, and keep the secret.
+  If nginx is behind another proxy, also configure nginx's `real_ip` module
+  so `$remote_addr` is the client.
+- **A platform that sets its own header** (Cloudflare's `CF-Connecting-IP`,
+  for example): set `AUTH_IP_HEADER` to it, and make sure the origin accepts
+  traffic only from that platform, since anyone who can reach the origin
+  directly can send the header too.
+
+### Known limitations
+
+- Session tokens are stored unhashed in the `sessions` table (Better Auth
+  has no option for this). Database read access allows session hijacking.
+- Email-verification links are signed tokens, not database rows: they cannot
+  be revoked during their 1-hour life, and rotating `AUTH_SECRET` invalidates
+  outstanding ones.
+- Rate limits are per IP only. There is no CAPTCHA, multi-factor
+  authentication, SSO or breached-password check yet.
+- The confirmation button stops scanners that fetch links or run page
+  scripts. A scanner that renders the page and clicks buttons could still
+  confirm an address; no link-based flow can rule that out.
+- A device whose session is revoked elsewhere keeps showing the page it had
+  already loaded until its next request, which is refused.
+- Without `AUTH_PROXY_SECRET`, the app cannot tell a request that came
+  through the proxy from one that reached its port directly.
+
+## Organizations and access control
+
+Every organization lives at `/<slug>`. A user can belong to several, with a
+different role in each.
+
+### Tenant context
+
+A `TenantContext` is proof that a specific user is, right now, an active
+member of a specific organization, with their current role. Every
+tenant-scoped operation takes one as its first argument.
+
+- **One way to get it.** `requireTenant(slug)` in pages and actions, which
+  takes the user from the session and the membership from PostgreSQL on every
+  request ([`src/server/tenant/`](src/server/tenant/)). Nothing from the
+  client is trusted: the slug is only a lookup key.
+- **It cannot be forged.** Genuine contexts are frozen and recorded in a
+  private registry. A hand-built object, or a copy with one field changed, is
+  rejected at runtime by `assertTenantContext`, which every service calls.
+- **One answer for every refusal.** An organization that does not exist, was
+  deleted, or that the user is not an active member of (never joined,
+  suspended, removed) all produce the same not-found page with a real
+  **HTTP 404**. Signed-out visitors are sent to sign-in for any address,
+  existing or not.
+- **The status code is decided before rendering.** With Cache Components a
+  response starts (status 200) before a page's own checks run, so
+  `notFound()` inside a page can change what is shown but not the status.
+  [`src/proxy.ts`](src/proxy.ts) therefore verifies the session and the
+  membership against the database
+  ([`tenantGate`](src/server/tenant/gate.ts)) and answers 404 itself. This is
+  in addition to `requireTenant`, not instead of it: pages and actions still
+  check for themselves and do not depend on the proxy having run. The cost is
+  one extra session and membership lookup per organization page request.
+- **No organization id ever comes from a request.** Services take the
+  organization from the context. Member ids from forms are looked up as
+  `(organizationId from context, memberId)`, so an id from another
+  organization simply does not match.
+
+### Roles
+
+`OWNER > ADMIN > MANAGER > EMPLOYEE`. All rules live in two pure modules,
+[`src/server/rbac/roles.ts`](src/server/rbac/roles.ts) and
+[`permissions.ts`](src/server/rbac/permissions.ts); application code never
+compares roles itself.
+
+| Capability | Owner | Admin | Manager | Employee |
+| ---------- | :---: | :---: | :-----: | :------: |
+| View the organization and its active members | ✓ | ✓ | ✓ | ✓ |
+| See suspended and removed members | ✓ | ✓ | | |
+| Change organization settings | ✓ | ✓ | | |
+| Manage members (change role, suspend, reactivate, remove) | any other member | managers and employees | | |
+| Roles they may assign | any, including owner | manager, employee | | |
+| Invite people, as | admin, manager, employee | manager, employee | | |
+| See, resend and revoke pending invitations | ✓ | those for manager or employee | | |
+| Transfer ownership | ✓ | | | |
+| Delete the organization | ✓ | | | |
+| Leave the organization | ✓ unless last owner | ✓ | ✓ | ✓ |
+
+Rules on top of the table:
+
+- Nobody changes their own role, suspends themselves or removes themselves
+  through member management. Leaving and transferring ownership are separate,
+  deliberate operations.
+- An organization always has at least one active owner. The last one cannot
+  be demoted, suspended, removed, or leave. The services refuse first; the
+  database enforces it independently (see
+  [The ownership invariant](#the-ownership-invariant)).
+- Nobody is invited as an owner. Ownership is only ever given to an existing
+  member, by an owner.
+- Transferring ownership makes the chosen member an owner and the caller an
+  admin, in one transaction.
+- Transferring ownership and deleting an organization require a sign-in
+  within the last 10 minutes.
+
+### How a change is authorized
+
+Every administrative change runs in a transaction that first takes a row
+lock on the organization
+([`withOrganizationLock`](src/server/organizations/transaction.ts)), then
+re-reads the actor's membership. Two consequences:
+
+- **Decisions use current state.** The role and status used for authorization
+  are the ones read under the lock, not the ones in the context loaded at the
+  start of the request. A member demoted or suspended a moment ago has
+  already lost the authority.
+- **Invariants hold under concurrency.** Changes to one organization run one
+  after another. Two owners demoting each other at the same instant cannot
+  both succeed. The integration tests prove this, and fail if the lock is
+  removed.
+
+Each change writes an audit entry in the same transaction. Entry contents are
+restricted by a strict schema per action (ids, role names, names of changed
+settings), and the table rejects UPDATE, DELETE and TRUNCATE.
+
+### Slugs
+
+Lowercase letters, digits and single hyphens, 3 to 48 characters, enforced by
+the form, the schema, the service and a database CHECK. Slugs that match an
+application route (or are reserved for future ones) are refused; a unit test
+compares the reserved list with `src/app`, so adding a top-level route
+without reserving its name fails the build. A slug cannot be changed after
+creation.
+
+### Deleting an organization
+
+Deletion is a soft delete: the row is marked, every lookup ignores it, and it
+becomes unreachable at once for everyone including its owner. Nothing is
+cascaded or erased, members and audit trail are retained, and the slug stays
+taken. The schema has no suspended state for organizations; only deletion is
+implemented. Pending invitations are revoked in the same transaction.
+
+### Limits on creating organizations
+
+Two independent limits ([`limits.ts`](src/server/organizations/limits.ts)):
+
+| Limit | Value | Counted | Stops |
+| ----- | ----- | ------- | ----- |
+| Per user | 5 organizations in a rolling 24 hours | from the append-only audit trail, inside the creation transaction, under a per-user advisory lock | one account creating organizations in bulk, from any number of sessions or addresses |
+| Per client address | 10 attempts in 10 minutes, successful or not | in the `rate_limits` table, one atomic statement | many accounts on one address; probing for taken slugs |
+
+Deleting an organization, or handing it over and leaving, does not give the
+allowance back. Neither limit is a lockout: nothing else the user does is
+affected, and the refusal is a generic "too often" message. The client
+address comes from the same trusted resolver as the sign-in limits
+([Client IP and reverse proxies](#client-ip-and-reverse-proxies)).
+
+### Invitations
+
+An owner or admin invites an email address with a role
+([`invitations.ts`](src/server/organizations/invitations.ts)). The recipient
+gets a link to `/invite?token=…`, valid for 7 days.
+
+**Tokens.** 32 random bytes, base64url. Only the SHA-256 digest is stored, so
+a database read does not yield a usable link. The token appears in the email
+and in the URL of the invitation page, and nowhere else: not in logs, audit
+entries, API responses or errors.
+
+**Opening the link does nothing.** The page only reads. Joining requires a
+signed-in user to submit the Accept form, so mail scanners and link
+previewers that fetch the URL cannot accept on anyone's behalf. The page is
+`noindex` and sends `Referrer-Policy: no-referrer`.
+
+**Accepting** runs in one transaction that locks the organization row and the
+(organization, email) slot, then checks, against current database state:
+
+1. the invitation is pending, unexpired, still carries this token (a resend
+   replaces it), and its organization is not deleted;
+2. the signed-in account's email is verified and equals the invited address;
+3. the inviter is still an active member who may invite that role. An
+   invitation from someone since demoted, suspended or removed is closed and
+   grants nothing;
+4. the user is not suspended in that organization.
+
+The status then changes with a conditional update
+(`… WHERE status = 'PENDING' AND expires_at > now`), so any number of
+simultaneous acceptances produce exactly one membership. Organization, role
+and address all come from the invitation row; the request supplies only the
+token, and the user id comes from the session.
+
+| Who accepts | Result |
+| ----------- | ------ |
+| Not a member | Joins with the invited role |
+| Previously removed | Reactivated with the invited role, not their former one |
+| Already an active member | Invitation is used up; their role is **not** changed |
+| Suspended | Refused; the invitation is revoked |
+
+**Duplicates and resending.** One pending invitation per address per
+organization, guaranteed by a partial unique index and reached through a
+transaction-scoped advisory lock on (organization, normalized email).
+Invitations past their expiry are marked `EXPIRED` under that lock before
+anything is created or resent, so a stale one never blocks a new one.
+Inviting an address that already has a pending invitation with the same role
+resends it; with a different role it is refused rather than overwritten. A
+resend issues a new token (the old link stops working) and a new 7-day
+expiry. Limits: one send per minute and five sends per invitation, plus 20
+invitation emails per member per 10 minutes.
+
+**Email** is sent after the transaction commits, never inside it. If delivery
+fails the invitation still exists and is consistent; the inviter is told, and
+a resend issues a fresh link.
+
+**One answer for every dead link.** Unknown, malformed, expired, revoked,
+declined and used tokens, and invitations to deleted organizations, all show
+the same page and return the same error.
+
+**Audit.** `invitation.created`, `.resent`, `.revoked` (with the reason),
+`.accepted` (with the outcome), `.declined` and `.expired` are recorded with
+the invitation id and role only: never the token, its hash, or the invited
+address.
+
+### Known limitations
+
+- Isolation between organizations is enforced by the application and by
+  composite foreign keys, not by PostgreSQL row-level security.
+- A signed-in user can learn whether a slug is taken by trying to create an
+  organization with it. That is inherent to choosing your own address.
+- An inviter learns that an address already belongs to a member of their own
+  organization ("already a member"). They can see the member list anyway.
+- Someone invited without an account signs up, confirms their email, and then
+  opens the invitation link again; sign-up does not carry them back to it.
+- Anyone holding an invitation link can decline it, and can see the
+  organization's name, the inviter's name and a masked form of the address.
+- Expired invitations are marked `EXPIRED` when next touched (a new
+  invitation to that address, or an attempt to accept), not by a scheduled
+  job. Until then
+  they are stored as `PENDING` and displayed as expired; they can never be
+  accepted.
+- If an invitation email cannot be delivered, that send still counts toward
+  the invitation's five.
+
+## Database
+
+PostgreSQL 17 through Prisma 7. The schema is in
+[`prisma/schema.prisma`](prisma/schema.prisma); its header documents the
+conventions.
+
+**Models (Phase 2).** Global: `User`, `Session`, `Account`, `Verification`,
+`RateLimit` (the shape Better Auth's Prisma adapter expects) and
+`Organization`. Tenant-owned: `OrganizationMember`, `Department`,
+`Invitation`, `ActivityLog`.
+
+**IDs** are UUIDv7 generated by Prisma Client and stored as native `uuid`.
+PostgreSQL 17 has no `uuidv7()`, so there is no database default: write
+through Prisma, or supply the id yourself in raw SQL.
+
+**Tenant-owned tables** all follow four rules, which the tests enforce for
+every table that has an `organization_id` column:
+
+1. `organization_id` is `NOT NULL` and references `organizations` with
+   `ON DELETE RESTRICT`.
+2. `UNIQUE (organization_id, id)` exists.
+3. References to other tenant-owned tables are composite
+   (`organization_id` + id), so a row cannot point into another organization.
+4. A trigger makes `organization_id` immutable.
+
+**Hand-written SQL.** Prisma cannot express CHECK constraints, partial
+indexes or triggers. They are written by hand at the end of the migration
+that creates the table, under a `HAND-WRITTEN SECTION` banner:
+
+| Kind | Objects |
+| ---- | ------- |
+| CHECK | organization slug format, brand colour, currency, next invoice number; invitation role is not `OWNER`, email is lowercase, send count ≥ 1 |
+| Partial unique index | one `PENDING` invitation per email per organization |
+| Triggers | `activity_logs` is append-only (no UPDATE, DELETE, TRUNCATE); `organization_id` immutable on each tenant-owned table |
+| Deferred constraint triggers | every live organization has an active owner, checked at commit (on `organizations` and `organization_members`) |
+| Serializing triggers | removing, demoting or suspending an active owner first locks the organization row |
+
+Prisma neither reports these as drift nor restores them if they are lost, so
+they are listed in
+[`tests/integration/support/schema-contract.ts`](tests/integration/support/schema-contract.ts)
+and the schema-contract tests compare that list with the database catalog in
+both directions. **When you add a table or a hand-written object, add it to
+the contract too**; the tests fail until you do.
+
+#### The ownership invariant
+
+*Every organization that is not deleted has at least one `ACTIVE` `OWNER`*,
+whoever writes to the database and however
+([migration](prisma/migrations/20261130133051_organization_owner_invariant/migration.sql)).
+
+- **Checked at commit.** Deferred constraint triggers on `organizations`
+  (insert, restore) and `organization_members` (insert, role or status
+  change, delete) raise `NX003` if the organization ends the transaction
+  without an owner. Being deferred, they allow an organization and its first
+  owner to be created together, and ownership to be transferred, in one
+  transaction; a deleted organization is exempt, and cannot be restored
+  without an owner.
+- **Safe under concurrency.** A check that only counts owners at commit can
+  be defeated by two transactions each removing a different owner: each
+  counts the other's owner, which is still there in its snapshot. So a second,
+  immediate trigger makes any change that takes an owner away first write to
+  the organization row. Concurrent owner-removing transactions for one
+  organization then run one after another (READ COMMITTED) or fail with a
+  serialization error (REPEATABLE READ and above). The tests include the
+  exact race, and show it succeeding when that trigger is disabled.
+
+The triggers raise private SQLSTATE codes (`NX001` append-only, `NX002`
+organization change, `NX003` organization without an owner), declared in
+[`src/server/db/sqlstate.ts`](src/server/db/sqlstate.ts). Read them from a
+Prisma error with `getSqlState()` in
+[`src/server/db/errors.ts`](src/server/db/errors.ts). Never send a database
+error to a client: its detail can contain the whole failing row.
+
+### Changing the schema
+
+```bash
+# 1. Edit prisma/schema.prisma, then create the migration without applying it.
+#    Always pass --name: without it the command waits for input.
+npm run db:migrate -- --create-only --name describe_the_change
+
+# 2. Review the generated SQL. Append hand-written constraints or triggers,
+#    and update tests/integration/support/schema-contract.ts.
+
+# 3. Apply it and run the tests.
+npm run db:deploy
+npm run test:integration
+```
+
+Never edit a migration that has been committed; add a new one. Never create a
+table outside `schema.prisma`: Prisma would drop it in the next migration.
+
+## Project structure
+
+```
+prisma/                  Schema and migrations
+prisma7.config.ts        Prisma CLI configuration (connection URL lives here)
+src/
+  app/                   Routes: pages, layouts, route handlers
+    (auth)/              Sign-in, sign-up, verify-email, forgot/reset password
+    account/             Signed-in account page (password, devices)
+    organizations/       The user's organizations; create one
+    [orgSlug]/           One organization: overview, members, settings
+    api/auth/            Better Auth HTTP endpoints
+    api/health/          Liveness/readiness probe
+    design-system/       Living style guide
+  proxy.ts               Optimistic redirect for protected routes
+  components/
+    ui/                  shadcn/ui primitives
+    layout/  brand/  theme/
+  config/                Static site configuration
+  features/<feature>/    Feature modules: components, actions, queries, schemas
+  server/                Server-only code
+    auth/                Better Auth configuration, session helpers, dispatch
+    tenant/              TenantContext: loading and requiring it
+    rbac/                Role hierarchy, permissions and every membership rule
+    organizations/       Organization and membership services (locked transactions)
+    audit/               Append-only activity log writer
+    errors.ts            Domain errors with a closed list of reasons
+    email/               Mailer interface and SMTP transport
+    db/                  Prisma client, database health, SQLSTATE helpers
+  lib/                   Shared utilities, environment validation
+  generated/prisma/      Generated Prisma client (git-ignored)
+tests/
+  integration/           Vitest specs that run against PostgreSQL
+    support/             Test database setup, fixtures, schema contract
+  e2e/                   Playwright specs
+  stubs/                 Test doubles for Vitest
+```
+
+Unit tests sit next to the code they cover (`*.test.ts`).
+
+## Architecture notes
+
+### Multi-tenancy
+
+Shared database, shared schema; every tenant-owned row carries
+`organizationId`. Isolation is enforced in three independent layers:
+
+1. **Tenant resolved on the server.** Routes live under `/[orgSlug]/…`. Each
+   request resolves the session and the user's membership for that slug into
+   a `TenantContext`. Organization IDs and roles sent by the client are never
+   trusted.
+2. **Tenant-scoped data access.** Feature code cannot import the Prisma
+   client (an ESLint rule forbids it outside `src/server`). Repository
+   functions require a `TenantContext` and always filter by organization.
+3. **Database constraints.** Child tables reference parents with composite
+   foreign keys that include `organizationId`, so PostgreSQL rejects
+   cross-tenant references even if application code is wrong.
+
+### Rendering
+
+Cache Components is enabled. Anything that reads request data or the database
+sits behind `<Suspense>` and streams; the rest is prerendered. For example the
+home page shell is static while its database status row is rendered per
+request. `GET` route handlers that must not be prerendered call
+`connection()` first (see the health endpoint).
+
+Because the static shell is sent first, the HTTP status of a page is fixed
+before its request-time code runs. Anything that must produce a real 404 or
+redirect status is decided in [`src/proxy.ts`](src/proxy.ts), before
+rendering; see [Tenant context](#tenant-context).
+
+### Theming
+
+Components use semantic tokens only (`bg-card`, `text-muted-foreground`),
+defined for light and dark in [`src/app/globals.css`](src/app/globals.css).
+The preference is stored in `localStorage` and applied by a blocking inline
+script before first paint, so there is no flash on load.
+
+## Known issues
+
+- `npm audit` reports a high-severity ReDoS advisory in `effect`, a transitive
+  dependency of the Prisma **CLI** (`prisma` → `@prisma/config` → `effect`).
+  The CLI is a peer of `@prisma/client`, so npm lists it even with
+  `--omit=dev`, but the application never imports it: it only runs for
+  `generate` and `migrate`, on trusted input. The only available fix is
+  downgrading to Prisma 6; it will be resolved by upgrading once Prisma ships
+  a patched release.
+
+- Integration tests print a `pg` deprecation warning ("Calling client.query()
+  when the client is already executing a query"). It is raised inside
+  `@prisma/adapter-pg`'s transaction code, not by NEXUS, and is harmless on
+  `pg` 8. Do not upgrade `pg` to 9 until Prisma's adapter supports it.
+
+## Roadmap
+
+- [x] **Phase 1 — Foundation:** tooling, design system, database connectivity
+- [ ] **Phase 2 — Authentication and tenancy:** schema, auth, organizations, RBAC
+  - [x] Milestone 1: database schema and migration
+  - [x] Milestone 2: authentication (Better Auth)
+  - [x] Milestone 3: tenant context, organization management, membership and RBAC
+  - [x] Milestone 4: invitations; database-level ownership invariant; creation limits; real HTTP 404
+  - [ ] Milestone 5: hardening and documentation
+- [ ] **Phase 3 — Core features:** dashboard, employees, projects, tasks, invitations
+- [ ] **Phase 4 — Finance:** invoices, expenses, financial analytics
+- [ ] **Phase 5 — Advanced:** notifications, activity log, reporting, search, settings
+- [ ] **Phase 6 — Quality and deployment:** test coverage, security review, production Docker image, CI/CD
