@@ -105,6 +105,14 @@ End-to-end tests are just as isolated: they build the app, serve it on port
 3100, and use their own database (`nexus_e2e`), also rebuilt every run. They
 need, the first time, `npx playwright install chromium`.
 
+They run two tests at a time by default. Each worker is a browser, and many
+tests sign in several users at once, so more workers need noticeably more
+memory. To choose another number, set `PLAYWRIGHT_WORKERS` to a positive
+whole number (`PLAYWRIGHT_WORKERS=4 npm run test:e2e`; in PowerShell,
+`$env:PLAYWRIGHT_WORKERS = 4` first). An invalid value stops the run with a
+message. In CI, where `CI` is set, Playwright's own default applies unless
+the variable is given.
+
 ## Environment variables
 
 All server configuration is declared and validated in
@@ -1589,20 +1597,50 @@ script before first paint, so there is no flash on load.
 
 ## Known issues
 
-- `npm audit` reports a high-severity ReDoS advisory in `effect`, a transitive
-  dependency of the Prisma **CLI** (`prisma` → `@prisma/config` → `effect`).
-  The CLI is a peer of `@prisma/client`, so npm lists it even with
-  `--omit=dev`, but the application never imports it: it only runs for
-  `generate` and `migrate`, on trusted input. The only available fix is
-  downgrading to Prisma 6; it will be resolved by upgrading once Prisma ships
-  a patched release.
+- **`effect` (open).** `npm audit` reports a high-severity ReDoS advisory in
+  `effect`, reached through the Prisma **CLI**: `prisma` → `@prisma/config` →
+  `effect`. npm lists it three times, once for each package in that chain; it
+  is one advisory.
+  - `@prisma/config` pins `effect` to an exact version (3.20.0), in Prisma
+    7.10.1, the newest Prisma 7 release. A patched `effect` exists, but no
+    Prisma 7 release uses it.
+  - The CLI is a peer of `@prisma/client`, so it is installed even with
+    `--omit=dev`, and it runs outside development: `prisma generate` at
+    `postinstall`, and `prisma migrate deploy` when deploying. It is not
+    imported by the application and does not run while serving requests.
+  - Exposure as far as we can tell: the vulnerable function
+    (`Schema.TemplateLiteral`) is not called by the installed
+    `@prisma/config`, and the CLI's only input is this repository's own
+    configuration. That is an assessment, not a fix.
+  - Deliberately not done: forcing a newer `effect` with an npm `overrides`
+    entry (it contradicts Prisma's exact pin and yields a combination Prisma
+    has not released), and downgrading to Prisma 6, which is what
+    `npm audit fix --force` proposes. Revisit when Prisma ships a compatible
+    release with a patched `effect`.
 
-- `npm audit` also reports a critical advisory in `cross-spawn`, which is
-  installed only as a dependency of ESLint (a development tool). It is not
-  part of the application, is not in the production build, and runs only
-  when a developer or CI lints the code. `npm audit fix` offers an update;
-  it has not been applied yet because it changes the lint toolchain and
-  deserves its own change with a full lint and test run, not a ride-along.
+- **`cross-spawn` (fixed in the lockfile).** `npm audit` reported a critical
+  advisory in `cross-spawn` 7.0.x: command injection on Windows when a batch
+  file is spawned with attacker-influenced arguments. It was updated to
+  7.1.2 with `npm audit fix`, within the ranges its dependents already
+  declare; no other package changed. It is not a dependency of one tool
+  only. It is reached four ways:
+  - `eslint` → `cross-spawn`
+  - `prisma` → `@prisma/dev` → `foreground-child` → `cross-spawn`
+  - `shadcn` → `execa` → `cross-spawn`
+  - `shadcn` → `@dotenvx/dotenvx` → `execa` → `cross-spawn`
+
+  All four are development and build tooling (linting, the Prisma CLI, and
+  the shadcn CLI, whose package also supplies a stylesheet at build time);
+  none is request-handling code. That does not make such a dependency
+  harmless: these tools run on developers' machines, which here include
+  Windows, and on any host that installs or builds the project, with the
+  access those have. Keep them patched like anything else.
+
+  Next.js additionally ships its own bundled copy of `cross-spawn` inside
+  the `next` package, used by some of its command-line helpers. It carries
+  no version number, is invisible to `npm audit`, and cannot be updated
+  separately from Next.js, so its status is unknown here; it changes only
+  by upgrading Next.js.
 
 - Integration tests print a `pg` deprecation warning ("Calling client.query()
   when the client is already executing a query"). It is raised inside
