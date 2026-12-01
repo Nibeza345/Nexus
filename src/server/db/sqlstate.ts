@@ -25,6 +25,14 @@ export const NexusSqlState = {
   departmentManagerNotActive: "NX005",
   /** A commit that would leave a member assigned to an archived department. */
   archivedDepartmentInUse: "NX006",
+  /** A change to an invoice, or its lines, after it has been issued. */
+  issuedInvoiceImmutable: "NX007",
+  /** An edit or delete of a recorded payment (only a single reversal is allowed). */
+  paymentImmutable: "NX008",
+  /** A commit that would leave an invoice disagreeing with its lines or its payments. */
+  invoiceInconsistent: "NX009",
+  /** A change to the contents of an expense after it was submitted, any change to a paid one, or a delete of either. */
+  expenseImmutable: "NX010",
 } as const;
 
 export type NexusSqlStateCode =

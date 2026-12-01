@@ -17,6 +17,11 @@ export const domainErrorReasons = [
   "project_not_found",
   "task_not_found",
   "department_not_found",
+  "client_not_found",
+  "invoice_not_found",
+  "payment_not_found",
+  "expense_not_found",
+  "expense_category_not_found",
   // The single answer an invitee gets for an unknown, expired, revoked,
   // declined or already-used invitation.
   "invitation_invalid",
@@ -24,6 +29,8 @@ export const domainErrorReasons = [
   "insufficient_role",
   "self_action",
   "reauthentication_required",
+  // Nobody approves or rejects their own expense.
+  "self_review",
   "invitation_email_mismatch",
   "email_not_verified",
   // conflict
@@ -50,6 +57,17 @@ export const domainErrorReasons = [
   "department_name_taken",
   "department_archived",
   "department_not_empty",
+  "client_archived",
+  "invoice_not_draft",
+  "invoice_not_payable",
+  "invoice_has_payments",
+  "invoice_not_issuable",
+  "invoice_not_voidable",
+  "payment_exceeds_balance",
+  "payment_already_reversed",
+  "expense_wrong_status",
+  "expense_category_archived",
+  "expense_category_name_taken",
   // rate_limited
   "rate_limited",
   // invalid
@@ -79,13 +97,19 @@ export const notFound = (
     | "invitation_invalid"
     | "project_not_found"
     | "task_not_found"
-    | "department_not_found",
+    | "department_not_found"
+    | "client_not_found"
+    | "invoice_not_found"
+    | "payment_not_found"
+    | "expense_not_found"
+    | "expense_category_not_found",
 ) => new DomainError("not_found", reason);
 export const forbidden = (
   reason:
     | "insufficient_role"
     | "self_action"
     | "reauthentication_required"
+    | "self_review"
     | "invitation_email_mismatch"
     | "email_not_verified",
 ) => new DomainError("forbidden", reason);
@@ -111,7 +135,18 @@ export const conflict = (
     | "leads_projects"
     | "department_name_taken"
     | "department_archived"
-    | "department_not_empty",
+    | "department_not_empty"
+    | "client_archived"
+    | "invoice_not_draft"
+    | "invoice_not_payable"
+    | "invoice_has_payments"
+    | "invoice_not_issuable"
+    | "invoice_not_voidable"
+    | "payment_exceeds_balance"
+    | "payment_already_reversed"
+    | "expense_wrong_status"
+    | "expense_category_archived"
+    | "expense_category_name_taken",
 ) => new DomainError("conflict", reason);
 export const invalid = (reason: "invalid_input" | "slug_invalid" | "slug_reserved") =>
   new DomainError("invalid", reason);

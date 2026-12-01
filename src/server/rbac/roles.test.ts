@@ -402,6 +402,15 @@ describe("permissions", () => {
     "employees:edit_profile": [true, true, false, false],
     "departments:view": [true, true, true, true],
     "departments:manage": [true, true, false, false],
+    "finance:view": [true, true, true, false],
+    "clients:manage": [true, true, false, false],
+    "invoices:manage": [true, true, false, false],
+    "payments:record": [true, true, false, false],
+    "expenses:create": [true, true, true, true],
+    "expenses:view_all": [true, true, true, false],
+    "expenses:review": [true, true, true, false],
+    "expenses:pay": [true, true, false, false],
+    "expense_categories:manage": [true, true, false, false],
   };
 
   it.each(PERMISSIONS)("%s", (permission) => {

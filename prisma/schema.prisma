@@ -106,6 +106,41 @@ enum TaskPriority {
   @@map("task_priority")
 }
 
+/// OVERDUE is not a status: it is an issued, unpaid invoice past its due
+/// date, derived when read. A number is assigned on leaving DRAFT.
+enum InvoiceStatus {
+  DRAFT
+  ISSUED
+  PARTIALLY_PAID
+  PAID
+  VOID
+
+  @@map("invoice_status")
+}
+
+/// How a manually recorded payment is said to have been made. Descriptive
+/// only: NEXUS is not connected to any bank or payment provider.
+enum PaymentMethod {
+  BANK_TRANSFER
+  CASH
+  CARD
+  MOBILE_MONEY
+  CHEQUE
+  OTHER
+
+  @@map("payment_method")
+}
+
+enum ExpenseStatus {
+  DRAFT
+  SUBMITTED
+  APPROVED
+  REJECTED
+  PAID
+
+  @@map("expense_status")
+}
+
 // ---------------------------------------------------------------------------
 // Identity (global). Field names are dictated by Better Auth's Prisma
 // adapter: do not rename fields, only columns.
@@ -214,7 +249,8 @@ model Organization {
   currency          String    @default("USD") @db.Char(3)
   /// IANA time zone name.
   timezone          String    @default("UTC")
-  /// Next invoice sequence number; allocated under a row lock (Phase 4).
+  /// Next invoice sequence number. Read and incremented under this row's
+  /// lock when an invoice is issued; never decremented, never reused.
   nextInvoiceNumber Int       @default(1) @map("next_invoice_number")
   /// Soft delete. Organizations are never hard-deleted by the application.
   deletedAt         DateTime? @map("deleted_at") @db.Timestamptz(3)
@@ -228,6 +264,13 @@ model Organization {
   projects       Project[]
   projectMembers ProjectMember[]
   tasks          Task[]
+
+  clients           Client[]
+  invoices          Invoice[]
+  invoiceItems      InvoiceItem[]
+  payments          Payment[]
+  expenseCategories ExpenseCategory[]
+  expenses          Expense[]
 
   @@map("organizations")
 }
@@ -255,9 +298,17 @@ model OrganizationMember {
   user         User         @relation(fields: [userId], references: [id], onDelete: Restrict)
   department   Department?  @relation("DepartmentMembers", fields: [organizationId, departmentId], references: [organizationId, id], onDelete: Restrict)
 
-  departmentsManaged Department[]  @relation("DepartmentManager")
-  invitationsSent    Invitation[]
-  activityLogs       ActivityLog[]
+  departmentsManaged Department[] @relation("DepartmentManager")
+
+  clientsCreated    Client[]      @relation("ClientCreator")
+  invoicesCreated   Invoice[]     @relation("InvoiceCreator")
+  paymentsRecorded  Payment[]     @relation("PaymentRecorder")
+  paymentsReversed  Payment[]     @relation("PaymentReverser")
+  expensesSubmitted Expense[]     @relation("ExpenseSubmitter")
+  expensesReviewed  Expense[]     @relation("ExpenseReviewer")
+  expensesPaid      Expense[]     @relation("ExpensePayer")
+  invitationsSent   Invitation[]
+  activityLogs      ActivityLog[]
 
   projectsLed         Project[]       @relation("ProjectLead")
   projectsCreated     Project[]       @relation("ProjectCreator")
@@ -455,4 +506,213 @@ model Task {
   @@index([organizationId, assigneeMemberId, status])
   @@index([organizationId, dueDate])
   @@map("tasks")
+}
+
+// ---------------------------------------------------------------------------
+// Finance (tenant-owned)
+//
+// Money is NUMERIC(16,2), written and read as exact decimals; all arithmetic
+// is integer minor units in src/server/finance/money.ts. Every amount has a
+// currency beside it. Nothing here converts between currencies.
+// ---------------------------------------------------------------------------
+
+/// Someone the organization invoices. Never deleted once invoiced: archived.
+/// Hand-written constraints: name not blank, text lengths bounded.
+model Client {
+  id                String    @id @default(uuid(7)) @db.Uuid
+  organizationId    String    @map("organization_id") @db.Uuid
+  name              String
+  companyName       String?   @map("company_name")
+  email             String?
+  phone             String?
+  billingAddress    String?   @map("billing_address")
+  notes             String?
+  /// Set while archived: hidden from pickers, takes no new invoice.
+  archivedAt        DateTime? @map("archived_at") @db.Timestamptz(3)
+  createdByMemberId String    @map("created_by_member_id") @db.Uuid
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  organization Organization       @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  createdBy    OrganizationMember @relation("ClientCreator", fields: [organizationId, createdByMemberId], references: [organizationId, id], onDelete: Restrict)
+  invoices     Invoice[]
+
+  @@unique([organizationId, id])
+  @@index([organizationId, archivedAt, name])
+  @@map("clients")
+}
+
+/// Hand-written constraints and triggers (migration financial_management):
+/// figures are non-negative and consistent (total = subtotal - discount +
+/// tax; amount_paid <= total); the status agrees with the number, dates,
+/// snapshot and amount paid; once issued, nothing but the payment state and
+/// voiding can change (NX007); amount_paid equals the sum of its payments
+/// that have not been reversed, checked at commit (NX009).
+model Invoice {
+  id             String        @id @default(uuid(7)) @db.Uuid
+  organizationId String        @map("organization_id") @db.Uuid
+  clientId       String        @map("client_id") @db.Uuid
+  /// Null while DRAFT. Assigned once, on issue, from the organization's
+  /// sequence; unique within the organization; kept when voided.
+  number         String?
+  status         InvoiceStatus @default(DRAFT)
+  /// ISO 4217. Fixed when the invoice is created.
+  currency       String        @db.Char(3)
+  issueDate      DateTime?     @map("issue_date") @db.Date
+  dueDate        DateTime?     @map("due_date") @db.Date
+
+  subtotal   Decimal  @default(0) @db.Decimal(16, 2)
+  /// A fixed amount, not a percentage. At most the subtotal.
+  discount   Decimal  @default(0) @db.Decimal(16, 2)
+  /// Percent, as entered by the organization. Null means no tax line at all.
+  taxRate    Decimal? @map("tax_rate") @db.Decimal(6, 3)
+  taxAmount  Decimal  @default(0) @map("tax_amount") @db.Decimal(16, 2)
+  total      Decimal  @default(0) @db.Decimal(16, 2)
+  amountPaid Decimal  @default(0) @map("amount_paid") @db.Decimal(16, 2)
+
+  notes String?
+
+  /// The client as they were when the invoice was issued. Later edits to the
+  /// client do not change an issued invoice.
+  clientName    String? @map("client_name")
+  clientCompany String? @map("client_company")
+  clientEmail   String? @map("client_email")
+  clientAddress String? @map("client_address")
+
+  createdByMemberId String    @map("created_by_member_id") @db.Uuid
+  issuedAt          DateTime? @map("issued_at") @db.Timestamptz(3)
+  voidedAt          DateTime? @map("voided_at") @db.Timestamptz(3)
+  voidReason        String?   @map("void_reason")
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  organization Organization       @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  client       Client             @relation(fields: [organizationId, clientId], references: [organizationId, id], onDelete: Restrict)
+  createdBy    OrganizationMember @relation("InvoiceCreator", fields: [organizationId, createdByMemberId], references: [organizationId, id], onDelete: Restrict)
+  items        InvoiceItem[]
+  payments     Payment[]
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, number])
+  /// Target of the payments foreign key: a payment carries its invoice's currency.
+  @@unique([organizationId, id, currency])
+  @@index([organizationId, status, dueDate])
+  @@index([organizationId, clientId])
+  @@index([organizationId, issueDate])
+  @@index([organizationId, createdAt(sort: Desc)])
+  @@map("invoices")
+}
+
+/// Hand-written: quantity > 0, unit price and line total >= 0, description
+/// not blank; no change of any kind once the invoice has left DRAFT (NX007).
+model InvoiceItem {
+  id             String  @id @default(uuid(7)) @db.Uuid
+  organizationId String  @map("organization_id") @db.Uuid
+  invoiceId      String  @map("invoice_id") @db.Uuid
+  position       Int
+  description    String
+  quantity       Decimal @db.Decimal(12, 3)
+  unitPrice      Decimal @map("unit_price") @db.Decimal(16, 2)
+  lineTotal      Decimal @map("line_total") @db.Decimal(16, 2)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  invoice      Invoice      @relation(fields: [organizationId, invoiceId], references: [organizationId, id], onDelete: Restrict)
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, invoiceId, position])
+  @@map("invoice_items")
+}
+
+/// A payment someone recorded by hand. Financial history: a row is never
+/// deleted and never edited. A mistake is corrected by reversing it, which
+/// sets the three reversal columns once (NX008 guards everything else).
+/// Hand-written: amount > 0; reversal columns set together.
+model Payment {
+  id             String        @id @default(uuid(7)) @db.Uuid
+  organizationId String        @map("organization_id") @db.Uuid
+  invoiceId      String        @map("invoice_id") @db.Uuid
+  /// Always the invoice's currency: part of the foreign key to it.
+  currency       String        @db.Char(3)
+  amount         Decimal       @db.Decimal(16, 2)
+  paidOn         DateTime      @map("paid_on") @db.Date
+  method         PaymentMethod
+  reference      String?
+  notes          String?
+
+  recordedByMemberId String   @map("recorded_by_member_id") @db.Uuid
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  reversedAt         DateTime? @map("reversed_at") @db.Timestamptz(3)
+  reversedByMemberId String?   @map("reversed_by_member_id") @db.Uuid
+  reversalReason     String?   @map("reversal_reason")
+
+  organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  invoice      Invoice             @relation(fields: [organizationId, invoiceId, currency], references: [organizationId, id, currency], onDelete: Restrict)
+  recordedBy   OrganizationMember  @relation("PaymentRecorder", fields: [organizationId, recordedByMemberId], references: [organizationId, id], onDelete: Restrict)
+  reversedBy   OrganizationMember? @relation("PaymentReverser", fields: [organizationId, reversedByMemberId], references: [organizationId, id], onDelete: Restrict)
+
+  @@unique([organizationId, id])
+  @@index([organizationId, invoiceId])
+  @@index([organizationId, paidOn])
+  @@map("payments")
+}
+
+/// Hand-written: name not blank, bounded, unique per organization ignoring case.
+model ExpenseCategory {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  name           String
+  /// Set while archived: kept on existing expenses, not offered for new ones.
+  archivedAt     DateTime? @map("archived_at") @db.Timestamptz(3)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  expenses     Expense[]
+
+  @@unique([organizationId, name])
+  @@unique([organizationId, id])
+  @@map("expense_categories")
+}
+
+/// Hand-written: amount > 0; the reviewer is never the submitter; the status
+/// agrees with the submission, review, rejection and payment columns.
+model Expense {
+  id               String        @id @default(uuid(7)) @db.Uuid
+  organizationId   String        @map("organization_id") @db.Uuid
+  title            String
+  description      String?
+  vendor           String?
+  /// A reference the submitter can quote (a receipt or invoice number).
+  /// There are no file attachments.
+  receiptReference String?       @map("receipt_reference")
+  amount           Decimal       @db.Decimal(16, 2)
+  currency         String        @db.Char(3)
+  categoryId       String        @map("category_id") @db.Uuid
+  expenseDate      DateTime      @map("expense_date") @db.Date
+  status           ExpenseStatus @default(DRAFT)
+
+  /// Whose expense this is: the member who created it.
+  submittedByMemberId String    @map("submitted_by_member_id") @db.Uuid
+  submittedAt         DateTime? @map("submitted_at") @db.Timestamptz(3)
+  reviewerMemberId    String?   @map("reviewer_member_id") @db.Uuid
+  reviewedAt          DateTime? @map("reviewed_at") @db.Timestamptz(3)
+  rejectionReason     String?   @map("rejection_reason")
+  paidAt              DateTime? @map("paid_at") @db.Timestamptz(3)
+  paidByMemberId      String?   @map("paid_by_member_id") @db.Uuid
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  category     ExpenseCategory     @relation(fields: [organizationId, categoryId], references: [organizationId, id], onDelete: Restrict)
+  submittedBy  OrganizationMember  @relation("ExpenseSubmitter", fields: [organizationId, submittedByMemberId], references: [organizationId, id], onDelete: Restrict)
+  reviewer     OrganizationMember? @relation("ExpenseReviewer", fields: [organizationId, reviewerMemberId], references: [organizationId, id], onDelete: Restrict)
+  paidBy       OrganizationMember? @relation("ExpensePayer", fields: [organizationId, paidByMemberId], references: [organizationId, id], onDelete: Restrict)
+
+  @@unique([organizationId, id])
+  @@index([organizationId, status, expenseDate])
+  @@index([organizationId, submittedByMemberId, status])
+  @@index([organizationId, categoryId])
+  @@index([organizationId, createdAt(sort: Desc)])
+  @@map("expenses")
 }

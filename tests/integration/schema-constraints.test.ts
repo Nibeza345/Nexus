@@ -100,6 +100,13 @@ describe("organization_id is immutable", () => {
       const colleague = await fixtures.member(a.id);
       return fixtures.insertProjectMember({ organizationId: a.id, projectId: project.id, memberId: colleague.id });
     },
+    clients: (a) => fixtures.client(a),
+    invoices: (a) => fixtures.invoice(a),
+    // A line of a draft: the lines of an issued invoice refuse every change.
+    invoice_items: async (a) => ({ id: (await fixtures.invoice(a)).itemId }),
+    payments: async (a) => fixtures.payment(a, (await fixtures.invoice(a, { issued: true })).id),
+    expense_categories: (a) => fixtures.expenseCategory(a.id),
+    expenses: (a) => fixtures.expense(a),
     tasks: async (a) => {
       const project = await fixtures.project(a);
       return fixtures.insertTask({ organizationId: a.id, projectId: project.id, createdByMemberId: a.owner.id });

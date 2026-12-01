@@ -20,6 +20,8 @@ import { ROLES } from "@/server/rbac/roles";
  * so this module only ever inserts.
  */
 const role = z.enum(ROLES);
+/** An exact amount as a plain decimal string ("1234.50"). Never a number. */
+const money = z.string().regex(/^\d{1,10}(\.\d{2})?$/);
 
 const metadataSchemas = {
   "organization.created": z.strictObject({ name: z.string().max(200), slug: z.string().max(48) }),
@@ -84,6 +86,39 @@ const metadataSchemas = {
   "department.archived": z.strictObject({}),
   "department.restored": z.strictObject({}),
   "department.deleted": z.strictObject({ name: z.string().max(80) }),
+  // Finance. Ids, invoice numbers, currencies, amounts and enum values: the
+  // facts of a financial event. Never a client's name or contact details,
+  // a line description, a note, a reference, or a reason typed by a person.
+  "client.created": z.strictObject({}),
+  "client.updated": z.strictObject({
+    fields: z.array(z.enum(["name", "companyName", "email", "phone", "billingAddress", "notes"])).min(1),
+  }),
+  "client.archived": z.strictObject({}),
+  "client.restored": z.strictObject({}),
+  "invoice.created": z.strictObject({ clientId: z.uuid(), currency: z.string().length(3) }),
+  "invoice.updated": z.strictObject({ clientId: z.uuid(), lines: z.number().int().min(0) }),
+  "invoice.deleted": z.strictObject({}),
+  "invoice.issued": z.strictObject({ number: z.string().max(40), currency: z.string().length(3), total: money }),
+  "invoice.voided": z.strictObject({ number: z.string().max(40) }),
+  "payment.recorded": z.strictObject({
+    invoiceId: z.uuid(),
+    currency: z.string().length(3),
+    amount: money,
+    method: z.enum(["BANK_TRANSFER", "CASH", "CARD", "MOBILE_MONEY", "CHEQUE", "OTHER"]),
+  }),
+  "payment.reversed": z.strictObject({ invoiceId: z.uuid(), currency: z.string().length(3), amount: money }),
+  "expense.created": z.strictObject({ currency: z.string().length(3), amount: money, categoryId: z.uuid() }),
+  "expense.updated": z.strictObject({ currency: z.string().length(3), amount: money, categoryId: z.uuid() }),
+  "expense.deleted": z.strictObject({}),
+  "expense.submitted": z.strictObject({ currency: z.string().length(3), amount: money }),
+  "expense.reopened": z.strictObject({}),
+  "expense.approved": z.strictObject({ submittedByMemberId: z.uuid(), currency: z.string().length(3), amount: money }),
+  "expense.rejected": z.strictObject({ submittedByMemberId: z.uuid() }),
+  "expense.paid": z.strictObject({ currency: z.string().length(3), amount: money }),
+  "expense_category.created": z.strictObject({ name: z.string().max(80) }),
+  "expense_category.updated": z.strictObject({ name: z.string().max(80) }),
+  "expense_category.archived": z.strictObject({}),
+  "expense_category.restored": z.strictObject({}),
   "employee.profile_updated": z.strictObject({ fields: z.array(z.enum(["jobTitle"])).min(1) }),
   "employee.department_changed": z.strictObject({
     fromDepartmentId: z.uuid().nullable(),
@@ -128,7 +163,18 @@ export interface ActivityEntry<A extends ActivityAction> {
   /** The member who acted. Null only for actions taken by the system. */
   actorMemberId: string | null;
   action: A;
-  entityType: "organization" | "member" | "invitation" | "project" | "task" | "department";
+  entityType:
+    | "organization"
+    | "member"
+    | "invitation"
+    | "project"
+    | "task"
+    | "department"
+    | "client"
+    | "invoice"
+    | "payment"
+    | "expense"
+    | "expense_category";
   entityId: string;
   metadata: ActivityMetadata<A>;
 }

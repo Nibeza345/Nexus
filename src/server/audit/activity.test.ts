@@ -148,6 +148,27 @@ describe("parseActivityMetadata", () => {
     expect(() => parseActivityMetadata("department.updated", { fields: ["manager"] })).toThrow();
   });
 
+  it("keeps financial entries to amounts, codes and ids: no notes, reasons or contact details", () => {
+    expect(parseActivityMetadata("invoice.issued", { number: "INV-2026-000001", currency: "USD", total: "120.50" })).toEqual({
+      number: "INV-2026-000001",
+      currency: "USD",
+      total: "120.50",
+    });
+    expect(parseActivityMetadata("expense.approved", { submittedByMemberId: MEMBER_ID, currency: "RWF", amount: "5000" })).toMatchObject({
+      amount: "5000",
+    });
+    // Amounts are fixed-format strings, never numbers and never free text.
+    expect(() => parseActivityMetadata("invoice.issued", { number: "INV-2026-000001", currency: "USD", total: 120.5 })).toThrow();
+    expect(() => parseActivityMetadata("invoice.issued", { number: "INV-2026-000001", currency: "USD", total: "1e9" })).toThrow();
+    expect(() => parseActivityMetadata("invoice.issued", { number: "INV-2026-000001", currency: "DOLLARS", total: "1.00" })).toThrow();
+    // Free text that the forms collect never reaches the log.
+    expect(() => parseActivityMetadata("invoice.voided", { number: "INV-2026-000001", reason: "typo" })).toThrow();
+    expect(() => parseActivityMetadata("expense.rejected", { submittedByMemberId: MEMBER_ID, reason: "no receipt" })).toThrow();
+    expect(() => parseActivityMetadata("client.created", { email: "a@b.test" })).toThrow();
+    expect(() => parseActivityMetadata("client.created", { billingAddress: "1 Main St" })).toThrow();
+    expect(() => parseActivityMetadata("invoice.created", { clientId: MEMBER_ID, currency: "USD", notes: "private" })).toThrow();
+  });
+
   it("covers the actions this milestone writes", () => {
     expect([...activityActions].sort()).toEqual(
       [
@@ -157,6 +178,29 @@ describe("parseActivityMetadata", () => {
         "department.manager_changed",
         "department.restored",
         "department.updated",
+        "client.archived",
+        "client.created",
+        "client.restored",
+        "client.updated",
+        "expense.approved",
+        "expense.created",
+        "expense.deleted",
+        "expense.paid",
+        "expense.rejected",
+        "expense.reopened",
+        "expense.submitted",
+        "expense.updated",
+        "expense_category.archived",
+        "expense_category.created",
+        "expense_category.restored",
+        "expense_category.updated",
+        "invoice.created",
+        "invoice.deleted",
+        "invoice.issued",
+        "invoice.updated",
+        "invoice.voided",
+        "payment.recorded",
+        "payment.reversed",
         "employee.department_changed",
         "employee.profile_updated",
         "invitation.accepted",

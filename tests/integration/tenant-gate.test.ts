@@ -6,6 +6,9 @@ import type { PrismaClient } from "@/generated/prisma/client";
 import { getServerEnv } from "@/lib/env";
 import { db } from "@/server/db/client";
 import { createDepartment, deleteDepartment, setDepartmentArchived } from "@/server/departments/departments";
+import { createClient } from "@/server/finance/clients";
+import { createCategory, createExpense } from "@/server/finance/expenses";
+import { createInvoice } from "@/server/finance/invoices";
 import { deleteOrganization } from "@/server/organizations/organizations";
 import { addProjectMember, createProject, removeProjectMember, setProjectArchived } from "@/server/projects/projects";
 import { createTask } from "@/server/projects/tasks";
@@ -340,6 +343,107 @@ describe("departments and employees named in the path", () => {
     const anonymous = new Headers();
     for (const rest of [["employees", s.member.memberId], ["employees", randomUUID()], ["departments", s.departmentId], ["departments", randomUUID()]]) {
       expect(await tenantGate(anonymous, s.org.slug, rest)).toBe("signed_out");
+    }
+  });
+});
+describe("finance records named in the path", () => {
+  async function setup(role: (typeof ROLES)[number] = "EMPLOYEE") {
+    const viewer = await signedIn();
+    const owner = await createUser("Owner");
+    const org = await createOrg(owner);
+    const ownerContext = await contextFor(owner, org.slug);
+    const member = await addMember(org.id, role, "ACTIVE", viewer.user);
+    const viewerContext = await contextFor(viewer.user, org.slug);
+
+    const { id: clientId } = await createClient(ownerContext, {
+      name: "Gate Client",
+      companyName: null,
+      email: null,
+      phone: null,
+      billingAddress: null,
+      notes: null,
+    });
+    const { id: invoiceId } = await createInvoice(ownerContext, {
+      clientId,
+      issueDate: "2026-03-01",
+      dueDate: "2026-03-31",
+      discount: null,
+      taxRate: null,
+      notes: null,
+      items: [{ description: "Work", quantity: "1", unitPrice: "100" }],
+    });
+    const { id: categoryId } = await createCategory(ownerContext, "Gate Category");
+    const expense = { title: "Taxi", description: null, vendor: null, receiptReference: null, amount: "12", categoryId, expenseDate: "2026-03-02" };
+    const { id: ownersExpenseId } = await createExpense(ownerContext, expense);
+    const { id: ownExpenseId } = await createExpense(viewerContext, expense);
+    const gate = (...rest: string[]) => tenantGate(viewer.headers, org.slug, ["finance", ...rest]);
+    return { viewer, org, member, clientId, invoiceId, ownersExpenseId, ownExpenseId, gate };
+  }
+
+  it("a manager is let through to the organization's clients and invoices, including the print view, and to nobody else's", async () => {
+    const s = await setup("MANAGER");
+    const other = await setup("MANAGER");
+
+    expect(await s.gate()).toBe("member");
+    expect(await s.gate("clients", s.clientId)).toBe("member");
+    expect(await s.gate("invoices", s.invoiceId)).toBe("member");
+    expect(await s.gate("invoices", s.invoiceId, "print")).toBe("member");
+    expect(await s.gate("invoices", s.invoiceId, "edit")).toBe("member");
+    expect(await s.gate("expenses", s.ownersExpenseId)).toBe("member");
+    // The pages that are not records.
+    for (const rest of [["invoices", "new"], ["expenses", "new"], ["expenses", "categories"], ["clients"], ["invoices"], ["expenses"]]) {
+      expect(await s.gate(...rest), rest.join("/")).toBe("member");
+    }
+
+    for (const id of [randomUUID(), "not-an-id", "'; DROP TABLE invoices;--", s.org.id]) {
+      expect(await s.gate("clients", id), id).toBe("not_found");
+      expect(await s.gate("invoices", id), id).toBe("not_found");
+      expect(await s.gate("invoices", id, "print"), id).toBe("not_found");
+      expect(await s.gate("expenses", id), id).toBe("not_found");
+    }
+    // Another organization's records, asked for through this one.
+    expect(await s.gate("clients", other.clientId)).toBe("not_found");
+    expect(await s.gate("invoices", other.invoiceId)).toBe("not_found");
+    expect(await s.gate("invoices", other.invoiceId, "print")).toBe("not_found");
+    expect(await s.gate("expenses", other.ownersExpenseId)).toBe("not_found");
+    expect(await s.gate("expenses", other.ownExpenseId)).toBe("not_found");
+    // An id of the wrong kind is not found either.
+    expect(await s.gate("clients", s.invoiceId)).toBe("not_found");
+    expect(await s.gate("invoices", s.clientId)).toBe("not_found");
+  });
+
+  it("an employee gets not-found for every client and invoice, and for expenses that are not their own", async () => {
+    const s = await setup("EMPLOYEE");
+
+    expect(await s.gate("clients", s.clientId)).toBe("not_found");
+    expect(await s.gate("invoices", s.invoiceId)).toBe("not_found");
+    expect(await s.gate("invoices", s.invoiceId, "print")).toBe("not_found");
+    expect(await s.gate("expenses", s.ownersExpenseId)).toBe("not_found");
+    expect(await s.gate("expenses", s.ownExpenseId)).toBe("member");
+
+    // The answer follows the role as stored now, in both directions.
+    await db().organizationMember.update({ where: { id: s.member.memberId }, data: { role: "MANAGER" } });
+    expect(await s.gate("invoices", s.invoiceId, "print")).toBe("member");
+    expect(await s.gate("expenses", s.ownersExpenseId)).toBe("member");
+    await db().organizationMember.update({ where: { id: s.member.memberId }, data: { role: "EMPLOYEE" } });
+    expect(await s.gate("invoices", s.invoiceId, "print")).toBe("not_found");
+  });
+
+  it("once suspended or removed, the viewer loses every finance page, their own expense included", async () => {
+    const s = await setup("ADMIN");
+    for (const status of ["SUSPENDED", "REMOVED"] as const) {
+      await db().organizationMember.update({ where: { id: s.member.memberId }, data: { status } });
+      for (const rest of [[], ["clients", s.clientId], ["invoices", s.invoiceId], ["invoices", s.invoiceId, "print"], ["expenses", s.ownExpenseId], ["expenses"]]) {
+        expect(await s.gate(...rest), `${status} ${rest.join("/")}`).toBe("not_found");
+      }
+    }
+  });
+
+  it("signed out, every one of these paths leads to sign-in", async () => {
+    const s = await setup("OWNER");
+    const anonymous = new Headers();
+    for (const rest of [["clients", s.clientId], ["invoices", s.invoiceId, "print"], ["invoices", randomUUID()], ["expenses", s.ownExpenseId]]) {
+      expect(await tenantGate(anonymous, s.org.slug, ["finance", ...rest])).toBe("signed_out");
     }
   });
 });

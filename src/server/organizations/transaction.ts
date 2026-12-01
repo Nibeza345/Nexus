@@ -58,6 +58,12 @@ async function runMappingOwnerInvariant<T>(run: () => Promise<T>): Promise<T> {
     // reaching us only if one of them ever fails to.
     if (state === NexusSqlState.departmentManagerNotActive) throw conflict("member_not_active");
     if (state === NexusSqlState.archivedDepartmentInUse) throw conflict("department_archived");
+    // Financial records. The services refuse these before the database has
+    // to; if one ever does not, the refusal is reported as what it is.
+    if (state === NexusSqlState.issuedInvoiceImmutable) throw conflict("invoice_not_draft");
+    if (state === NexusSqlState.paymentImmutable) throw conflict("payment_already_reversed");
+    if (state === NexusSqlState.invoiceInconsistent) throw conflict("payment_exceeds_balance");
+    if (state === NexusSqlState.expenseImmutable) throw conflict("expense_wrong_status");
     throw error;
   }
 }

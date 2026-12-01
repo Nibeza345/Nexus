@@ -291,6 +291,90 @@ export class Fixtures {
     return this.insertProject({ organizationId: organization.id, leadMemberId: organization.owner.id });
   }
 
+  async client(organization: { id: string; owner: { id: string } }, columns: { name?: string; archived?: boolean } = {}): Promise<{ id: string }> {
+    const id = randomUUID();
+    await this.pool.query(
+      `INSERT INTO clients (id, organization_id, name, archived_at, created_by_member_id, updated_at) VALUES ($1, $2, $3, $4, $5, now())`,
+      [id, organization.id, columns.name ?? `Client ${Fixtures.unique()}`, columns.archived ? new Date() : null, organization.owner.id],
+    );
+    return { id };
+  }
+
+  /**
+   * An invoice with one line of 100.00 USD, as a draft or issued.
+   * Inserted in one transaction: the database reconciles an invoice with its
+   * lines at COMMIT.
+   */
+  async invoice(
+    organization: { id: string; owner: { id: string } },
+    options: { issued?: boolean; clientId?: string } = {},
+  ): Promise<{ id: string; clientId: string; itemId: string; number: string | null }> {
+    const clientId = options.clientId ?? (await this.client(organization)).id;
+    const id = randomUUID();
+    const itemId = randomUUID();
+    const number = options.issued ? `INV-2026-${String(Math.floor(Math.random() * 900000) + 100000)}${Fixtures.unique().replace(/\D/g, "").slice(0, 4).padEnd(4, "0")}` : null;
+    await this.transaction(async (client) => {
+      await client.query(
+        `INSERT INTO invoices (id, organization_id, client_id, currency, status, subtotal, total, created_by_member_id, updated_at)
+         VALUES ($1, $2, $3, 'USD', 'DRAFT', 100, 100, $4, now())`,
+        [id, organization.id, clientId, organization.owner.id],
+      );
+      await client.query(
+        `INSERT INTO invoice_items (id, organization_id, invoice_id, position, description, quantity, unit_price, line_total)
+         VALUES ($1, $2, $3, 1, 'Work', 1, 100, 100)`,
+        [itemId, organization.id, id],
+      );
+      if (options.issued) {
+        await client.query(
+          `UPDATE invoices SET status = 'ISSUED', number = $2, issued_at = now(), issue_date = '2026-12-01', due_date = '2026-12-31',
+                  client_name = 'Snapshot Client' WHERE id = $1`,
+          [id, number],
+        );
+      }
+    });
+    return { id, clientId, itemId, number };
+  }
+
+  /** A payment against an issued invoice, with the invoice updated to match, in one transaction. */
+  async payment(organization: { id: string; owner: { id: string } }, invoiceId: string, amount = 40): Promise<{ id: string }> {
+    const id = randomUUID();
+    await this.transaction(async (client) => {
+      await client.query(
+        `INSERT INTO payments (id, organization_id, invoice_id, currency, amount, paid_on, method, recorded_by_member_id)
+         VALUES ($1, $2, $3, 'USD', $4, '2026-12-02', 'CASH', $5)`,
+        [id, organization.id, invoiceId, amount, organization.owner.id],
+      );
+      await client.query(
+        `UPDATE invoices SET amount_paid = amount_paid + $2,
+                status = (CASE WHEN amount_paid + $2 >= total THEN 'PAID' ELSE 'PARTIALLY_PAID' END)::invoice_status WHERE id = $1`,
+        [invoiceId, amount],
+      );
+    });
+    return { id };
+  }
+
+  async expenseCategory(organizationId: string, columns: { name?: string; archived?: boolean } = {}): Promise<{ id: string }> {
+    const id = randomUUID();
+    await this.pool.query(`INSERT INTO expense_categories (id, organization_id, name, archived_at, updated_at) VALUES ($1, $2, $3, $4, now())`, [
+      id,
+      organizationId,
+      columns.name ?? `Category ${Fixtures.unique()}`,
+      columns.archived ? new Date() : null,
+    ]);
+    return { id };
+  }
+
+  async expense(organization: { id: string; owner: { id: string } }, submitterMemberId?: string): Promise<{ id: string; categoryId: string }> {
+    const categoryId = (await this.expenseCategory(organization.id)).id;
+    const id = randomUUID();
+    await this.pool.query(
+      `INSERT INTO expenses (id, organization_id, title, amount, currency, category_id, expense_date, submitted_by_member_id, updated_at)
+       VALUES ($1, $2, 'Taxi', 25, 'USD', $3, '2026-12-01', $4, now())`,
+      [id, organization.id, categoryId, submitterMemberId ?? organization.owner.id],
+    );
+    return { id, categoryId };
+  }
+
   /** Two unrelated organizations, each with an owner. */
   async twoTenants() {
     const [a, b] = await Promise.all([this.organization(), this.organization()]);

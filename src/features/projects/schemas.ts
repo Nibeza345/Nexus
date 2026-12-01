@@ -10,9 +10,9 @@ const isRealDate = (value: string) => {
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
 };
 
-const date = z.string("Choose a date.").trim().refine(isRealDate, "Enter a valid date.");
+export const date = z.string("Choose a date.").trim().refine(isRealDate, "Enter a valid date.");
 /** An empty field means "no date". */
-const optionalDate = z
+export const optionalDate = z
   .string()
   .trim()
   .transform((value) => (value === "" ? null : value))

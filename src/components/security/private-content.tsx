@@ -16,26 +16,42 @@ import { useEffect, useLayoutEffect } from "react";
  *  - `SignedOutGuard` is rendered by the signed-out pages. If this document
  *    has shown private content, it reloads itself once.
  *
- * The flag lives in module scope on purpose: it survives client-side
- * navigation and is reset by exactly the event that clears the data, a
- * full page load. That also makes a reload loop impossible.
+ * A page that has shown private content is recognised in two ways, and
+ * either is enough:
+ *
+ *  - an element the marker renders (`data-private-content`). It is part of
+ *    the server's HTML, so it is in the document as soon as the page is, and
+ *    it is still there while Next.js keeps that page mounted but hidden. This
+ *    does not depend on any effect having run: someone who signs out the
+ *    instant the page appears, before it has finished hydrating, is covered.
+ *  - a flag on the document's global object, set by an effect. It covers a
+ *    private page that is no longer in the document but whose data may still
+ *    be in client-side caches.
+ *
+ * Both are reset by exactly the event that clears the data, a full page
+ * load, which also makes a reload loop impossible: the freshly loaded
+ * signed-out page has neither.
+ *
+ * The flag is deliberately not a module-level variable. The marker and the
+ * guard are rendered by different routes, and one global per document does
+ * not depend on how a bundler splits or instantiates this module.
  */
-let documentHasShownPrivateContent = false;
+const FLAG = Symbol.for("nexus.documentHasShownPrivateContent");
+type Flagged = typeof globalThis & { [FLAG]?: boolean };
 
 export function PrivateContentMarker() {
   useEffect(() => {
-    documentHasShownPrivateContent = true;
+    (globalThis as Flagged)[FLAG] = true;
   }, []);
-  return null;
+  return <span hidden data-private-content="" />;
 }
 
 export function SignedOutGuard() {
   // Layout effect: runs before the browser paints the signed-out page, and
   // again each time a preserved page becomes visible.
   useLayoutEffect(() => {
-    if (documentHasShownPrivateContent) {
-      window.location.replace(window.location.href);
-    }
+    const held = (globalThis as Flagged)[FLAG] === true || document.querySelector("[data-private-content]") !== null;
+    if (held) window.location.replace(window.location.href);
   }, []);
   return null;
 }

@@ -195,3 +195,89 @@ export async function workProfile(slug: string, email: string): Promise<WorkProf
   );
   return row;
 }
+
+export interface InvoiceRow {
+  id: string;
+  number: string | null;
+  status: string;
+  currency: string;
+  subtotal: string;
+  discount: string;
+  tax_amount: string;
+  total: string;
+  amount_paid: string;
+  client_name: string | null;
+  client_address: string | null;
+  lines: number;
+}
+
+/** An invoice by id, with its figures as the database holds them (decimal strings). */
+export async function invoice(id: string): Promise<InvoiceRow | undefined> {
+  const [row] = await sql<InvoiceRow>(
+    `SELECT i.id, i.number, i.status, i.currency, i.subtotal::text, i.discount::text, i.tax_amount::text, i.total::text,
+            i.amount_paid::text, i.client_name, i.client_address,
+            (SELECT count(*)::int FROM invoice_items x WHERE x.invoice_id = i.id) AS lines
+       FROM invoices i WHERE i.id = $1`,
+    [id],
+  );
+  return row;
+}
+
+/** Payments of an invoice, oldest first. */
+export async function payments(invoiceId: string) {
+  return sql<{ id: string; amount: string; currency: string; method: string; reversed: boolean }>(
+    `SELECT id, amount::text, currency, method, reversed_at IS NOT NULL AS reversed FROM payments WHERE invoice_id = $1 ORDER BY created_at, id`,
+    [invoiceId],
+  );
+}
+
+export interface ExpenseRow {
+  id: string;
+  status: string;
+  amount: string;
+  currency: string;
+  submitter_email: string;
+  reviewer_email: string | null;
+  rejection_reason: string | null;
+  paid: boolean;
+}
+
+export async function expense(id: string): Promise<ExpenseRow | undefined> {
+  const [row] = await sql<ExpenseRow>(
+    `SELECT e.id, e.status, e.amount::text, e.currency, su.email AS submitter_email, ru.email AS reviewer_email,
+            e.rejection_reason, e.paid_at IS NOT NULL AS paid
+       FROM expenses e
+       JOIN organization_members sm ON sm.id = e.submitted_by_member_id JOIN users su ON su.id = sm.user_id
+       LEFT JOIN organization_members rm ON rm.id = e.reviewer_member_id LEFT JOIN users ru ON ru.id = rm.user_id
+      WHERE e.id = $1`,
+    [id],
+  );
+  return row;
+}
+
+/** A client of an organization, by name. */
+export async function client(slug: string, name: string) {
+  const [row] = await sql<{ id: string; name: string; archived: boolean; billing_address: string | null }>(
+    `SELECT c.id, c.name, c.archived_at IS NOT NULL AS archived, c.billing_address
+       FROM clients c JOIN organizations o ON o.id = c.organization_id WHERE o.slug = $1 AND c.name = $2`,
+    [slug, name],
+  );
+  return row;
+}
+
+/**
+ * Adds `count` empty draft invoices for a client, directly. Used only to make
+ * a list long enough to paginate: drafts with no lines and zero totals are a
+ * state the application itself produces.
+ */
+export async function seedDraftInvoices(slug: string, clientId: string, count: number): Promise<void> {
+  await sql(
+    `INSERT INTO invoices (id, organization_id, client_id, currency, created_by_member_id, created_at, updated_at)
+     SELECT gen_random_uuid(), o.id, $2::uuid, o.currency, m.id, now() - (n || ' minutes')::interval, now()
+       FROM organizations o
+       JOIN organization_members m ON m.organization_id = o.id AND m.role = 'OWNER'
+       CROSS JOIN generate_series(1, $3::int) AS n
+      WHERE o.slug = $1`,
+    [slug, clientId, count],
+  );
+}

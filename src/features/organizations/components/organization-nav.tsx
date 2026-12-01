@@ -14,12 +14,13 @@ export function OrganizationNav({ slug }: { slug: string }) {
     { href: `/${slug}/tasks`, label: "My tasks" },
     { href: `/${slug}/employees`, label: "Employees" },
     { href: `/${slug}/departments`, label: "Departments" },
+    { href: `/${slug}/finance`, label: "Finance" },
     { href: `/${slug}/members`, label: "Members" },
     { href: `/${slug}/settings`, label: "Settings" },
   ];
 
   return (
-    <nav aria-label="Organization" className="border-b">
+    <nav aria-label="Organization" className="border-b print:hidden">
       <ul className="mx-auto flex w-full max-w-5xl gap-1 overflow-x-auto px-2 sm:px-4">
         {tabs.map((tab) => {
           // A section stays highlighted on the pages beneath it.

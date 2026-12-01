@@ -6,6 +6,9 @@ import { db } from "@/server/db/client";
 import { departmentExists } from "@/server/departments/departments";
 import { employeeVisible } from "@/server/employees/employees";
 import { DomainError } from "@/server/errors";
+import { clientVisible } from "@/server/finance/clients";
+import { expenseVisible } from "@/server/finance/expenses";
+import { invoiceVisible } from "@/server/finance/invoices";
 import { isUuid, loadProject } from "@/server/projects/access";
 
 import { loadTenantContext, type TenantContext } from "./context";
@@ -70,6 +73,9 @@ export async function tenantGate(
  *   projects/<projectId>/tasks/<taskId>[/...]   and the task must be in it
  *   departments/<departmentId>[/...]            the department must exist here
  *   employees/<memberId>[/...]                  the member must be visible
+ *   finance/clients/<clientId>[/...]            visible to those who may see finance
+ *   finance/invoices/<invoiceId>[/...]          likewise (this covers the print view)
+ *   finance/expenses/<expenseId>[/...]          one's own, or any for a reviewer
  *
  * Everything else (the organization's own pages, `projects/new`, paths no
  * route matches) passes: there is no further resource to check, and an
@@ -79,6 +85,15 @@ async function resourceVisible(context: TenantContext, rest: readonly string[]):
   const [section, projectId, subsection, taskId] = rest;
   if (section === "departments" && projectId !== undefined) return departmentExists(context, projectId);
   if (section === "employees" && projectId !== undefined) return employeeVisible(context, projectId);
+  if (section === "finance") {
+    // rest = ["finance", <kind>, <id>, ...]. "new" and "categories" are pages, not records.
+    const [kind, id] = [projectId, subsection];
+    if (id === undefined || id === "new" || id === "categories") return true;
+    if (kind === "clients") return clientVisible(context, id);
+    if (kind === "invoices") return invoiceVisible(context, id);
+    if (kind === "expenses") return expenseVisible(context, id);
+    return true;
+  }
   if (section !== "projects" || projectId === undefined || projectId === "new") return true;
 
   const organizationId = context.organization.id;

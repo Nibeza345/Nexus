@@ -24,6 +24,19 @@ export const PERMISSIONS = [
   "employees:edit_profile",
   "departments:view",
   "departments:manage",
+  // Finance. Clients, invoices, payments and the overview are for owners,
+  // admins and managers to see, and for owners and admins to change.
+  // Everyone may file their own expenses; who may review a particular one
+  // is decided per expense in rbac/finance.ts (never one's own).
+  "finance:view",
+  "clients:manage",
+  "invoices:manage",
+  "payments:record",
+  "expenses:create",
+  "expenses:view_all",
+  "expenses:review",
+  "expenses:pay",
+  "expense_categories:manage",
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -33,6 +46,7 @@ const EVERY_MEMBER: readonly Permission[] = [
   "members:view",
   "employees:view",
   "departments:view",
+  "expenses:create",
 ];
 
 export const ROLE_PERMISSIONS: Record<Role, ReadonlySet<Permission>> = {
@@ -45,8 +59,16 @@ export const ROLE_PERMISSIONS: Record<Role, ReadonlySet<Permission>> = {
     "invitations:manage",
     "employees:edit_profile",
     "departments:manage",
+    "finance:view",
+    "clients:manage",
+    "invoices:manage",
+    "payments:record",
+    "expenses:view_all",
+    "expenses:review",
+    "expenses:pay",
+    "expense_categories:manage",
   ]),
-  MANAGER: new Set(EVERY_MEMBER),
+  MANAGER: new Set<Permission>([...EVERY_MEMBER, "finance:view", "expenses:view_all", "expenses:review"]),
   EMPLOYEE: new Set(EVERY_MEMBER),
 };
 

@@ -33,6 +33,12 @@ export const tenantTables = [
   "projects",
   "project_members",
   "tasks",
+  "clients",
+  "invoices",
+  "invoice_items",
+  "payments",
+  "expense_categories",
+  "expenses",
 ] as const;
 
 export const enums: Record<string, readonly string[]> = {
@@ -42,6 +48,9 @@ export const enums: Record<string, readonly string[]> = {
   project_status: ["PLANNED", "ACTIVE", "ON_HOLD", "COMPLETED"],
   task_status: ["TODO", "IN_PROGRESS", "IN_REVIEW", "DONE", "CANCELLED"],
   task_priority: ["LOW", "MEDIUM", "HIGH", "URGENT"],
+  invoice_status: ["DRAFT", "ISSUED", "PARTIALLY_PAID", "PAID", "VOID"],
+  payment_method: ["BANK_TRANSFER", "CASH", "CARD", "MOBILE_MONEY", "CHEQUE", "OTHER"],
+  expense_status: ["DRAFT", "SUBMITTED", "APPROVED", "REJECTED", "PAID"],
 };
 
 /**
@@ -96,6 +105,40 @@ export const checkConstraints: Record<
     table: "organization_members",
     definition: ["job_title IS NULL", "btrim(job_title) <> ''::text", "char_length(job_title) <= 120"],
   },
+  clients_text_check: { table: "clients", definition: ["btrim(name) <> ''::text", "char_length(name) <= 120"] },
+  invoices_currency_check: { table: "invoices", definition: ["currency ~ '^[A-Z]{3}$'"] },
+  invoices_number_check: { table: "invoices", definition: ["number IS NULL", "^INV-[0-9]{4}-[0-9]{6,}$"] },
+  invoices_amounts_check: {
+    table: "invoices",
+    definition: ["discount <= subtotal", "total = ((subtotal - discount) + tax_amount)", "amount_paid <= total", "tax_rate <= (100)::numeric"],
+  },
+  invoices_dates_check: { table: "invoices", definition: ["due_date >= issue_date"] },
+  invoices_text_check: { table: "invoices", definition: ["char_length(notes) <= 2000", "char_length(void_reason) <= 500"] },
+  invoices_status_check: {
+    table: "invoices",
+    definition: [
+      "status = 'DRAFT'::invoice_status",
+      "number IS NOT NULL",
+      "client_name IS NOT NULL",
+      "total > (0)::numeric",
+      "status = 'PAID'::invoice_status",
+      "amount_paid = total",
+      "status = 'VOID'::invoice_status",
+    ],
+  },
+  invoice_items_values_check: {
+    table: "invoice_items",
+    definition: ["quantity > (0)::numeric", "unit_price >= (0)::numeric", "line_total >= (0)::numeric", "\"position\" >= 1"],
+  },
+  payments_values_check: { table: "payments", definition: ["amount > (0)::numeric", "currency ~ '^[A-Z]{3}$'"] },
+  payments_reversal_check: { table: "payments", definition: ["reversed_at IS NULL", "reversed_by_member_id IS NOT NULL", "reversal_reason IS NOT NULL"] },
+  expense_categories_name_check: { table: "expense_categories", definition: ["btrim(name) <> ''::text", "char_length(name) <= 80"] },
+  expenses_values_check: { table: "expenses", definition: ["amount > (0)::numeric", "currency ~ '^[A-Z]{3}$'", "char_length(title) <= 160"] },
+  expenses_no_self_review_check: { table: "expenses", definition: ["reviewer_member_id IS NULL", "reviewer_member_id <> submitted_by_member_id"] },
+  expenses_status_check: {
+    table: "expenses",
+    definition: ["status = 'DRAFT'::expense_status", "status = 'REJECTED'::expense_status", "rejection_reason IS NOT NULL", "paid_at IS NOT NULL"],
+  },
   projects_name_check: {
     table: "projects",
     definition: ["btrim(name) <> ''::text", "char_length(name) <= 120"],
@@ -133,6 +176,11 @@ export const triggerFunctions = [
   "nexus_serialize_owner_change",
   "nexus_assert_project_lead_active",
   "nexus_assert_department_invariants",
+  "nexus_guard_issued_invoice",
+  "nexus_guard_invoice_items",
+  "nexus_guard_payment",
+  "nexus_assert_invoice_consistent",
+  "nexus_guard_expense",
 ] as const;
 
 export type TriggerEvent = "INSERT" | "UPDATE" | "DELETE" | "TRUNCATE";
@@ -258,6 +306,77 @@ export const triggers: Record<string, TriggerContract> = {
     events: ["INSERT", "UPDATE"],
     conditional: false,
     deferred: true,
+  },
+  // Finance (migration 6: financial_management). Issued invoices and their
+  // lines do not change (NX007); payments are history (NX008); an invoice
+  // agrees with its lines and payments at commit (NX009); a paid expense
+  // does not change (NX010).
+  invoices_issued_immutable: {
+    table: "invoices",
+    function: "nexus_guard_issued_invoice",
+    timing: "BEFORE",
+    level: "ROW",
+    events: ["UPDATE", "DELETE"],
+    conditional: false,
+  },
+  invoice_items_issued_immutable: {
+    table: "invoice_items",
+    function: "nexus_guard_invoice_items",
+    timing: "BEFORE",
+    level: "ROW",
+    events: ["INSERT", "UPDATE", "DELETE"],
+    conditional: false,
+  },
+  payments_immutable: {
+    table: "payments",
+    function: "nexus_guard_payment",
+    timing: "BEFORE",
+    level: "ROW",
+    events: ["UPDATE", "DELETE"],
+    conditional: false,
+  },
+  payments_no_truncate: {
+    table: "payments",
+    function: "nexus_forbid_mutation",
+    timing: "BEFORE",
+    level: "STATEMENT",
+    events: ["TRUNCATE"],
+    conditional: false,
+  },
+  invoices_consistent: {
+    table: "invoices",
+    function: "nexus_assert_invoice_consistent",
+    timing: "AFTER",
+    level: "ROW",
+    events: ["INSERT", "UPDATE"],
+    conditional: false,
+    deferred: true,
+  },
+  invoice_items_consistent: {
+    table: "invoice_items",
+    function: "nexus_assert_invoice_consistent",
+    timing: "AFTER",
+    level: "ROW",
+    events: ["INSERT", "UPDATE", "DELETE"],
+    conditional: false,
+    deferred: true,
+  },
+  payments_consistent: {
+    table: "payments",
+    function: "nexus_assert_invoice_consistent",
+    timing: "AFTER",
+    level: "ROW",
+    events: ["INSERT", "UPDATE"],
+    conditional: false,
+    deferred: true,
+  },
+  expenses_paid_immutable: {
+    table: "expenses",
+    function: "nexus_guard_expense",
+    timing: "BEFORE",
+    level: "ROW",
+    events: ["UPDATE", "DELETE"],
+    conditional: false,
   },
   organization_members_serialize_owner_delete: {
     table: "organization_members",
