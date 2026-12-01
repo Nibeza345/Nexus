@@ -22,6 +22,7 @@ export const domainErrorReasons = [
   "payment_not_found",
   "expense_not_found",
   "expense_category_not_found",
+  "notification_not_found",
   // The single answer an invitee gets for an unknown, expired, revoked,
   // declined or already-used invitation.
   "invitation_invalid",
@@ -102,7 +103,8 @@ export const notFound = (
     | "invoice_not_found"
     | "payment_not_found"
     | "expense_not_found"
-    | "expense_category_not_found",
+    | "expense_category_not_found"
+    | "notification_not_found",
 ) => new DomainError("not_found", reason);
 export const forbidden = (
   reason:

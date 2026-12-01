@@ -107,6 +107,8 @@ describe("organization_id is immutable", () => {
     payments: async (a) => fixtures.payment(a, (await fixtures.invoice(a, { issued: true })).id),
     expense_categories: (a) => fixtures.expenseCategory(a.id),
     expenses: (a) => fixtures.expense(a),
+    notifications: (a) => fixtures.notification(a),
+    notification_preferences: (a) => fixtures.notificationPreference(a),
     tasks: async (a) => {
       const project = await fixtures.project(a);
       return fixtures.insertTask({ organizationId: a.id, projectId: project.id, createdByMemberId: a.owner.id });

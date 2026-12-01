@@ -39,6 +39,8 @@ export const tenantTables = [
   "payments",
   "expense_categories",
   "expenses",
+  "notifications",
+  "notification_preferences",
 ] as const;
 
 export const enums: Record<string, readonly string[]> = {
@@ -51,6 +53,21 @@ export const enums: Record<string, readonly string[]> = {
   invoice_status: ["DRAFT", "ISSUED", "PARTIALLY_PAID", "PAID", "VOID"],
   payment_method: ["BANK_TRANSFER", "CASH", "CARD", "MOBILE_MONEY", "CHEQUE", "OTHER"],
   expense_status: ["DRAFT", "SUBMITTED", "APPROVED", "REJECTED", "PAID"],
+  notification_type: [
+    "PROJECT_MEMBER_ADDED",
+    "PROJECT_STATUS_CHANGED",
+    "TASK_ASSIGNED",
+    "TASK_STATUS_CHANGED",
+    "EXPENSE_SUBMITTED",
+    "EXPENSE_APPROVED",
+    "EXPENSE_REJECTED",
+    "EXPENSE_PAID",
+    "PAYMENT_RECORDED",
+    "PAYMENT_REVERSED",
+    "INVITATION_ACCEPTED",
+    "ROLE_CHANGED",
+  ],
+  notification_category: ["WORK", "EXPENSES", "FINANCE", "ACCOUNT"],
 };
 
 /**
@@ -139,6 +156,13 @@ export const checkConstraints: Record<
     table: "expenses",
     definition: ["status = 'DRAFT'::expense_status", "status = 'REJECTED'::expense_status", "rejection_reason IS NOT NULL", "paid_at IS NOT NULL"],
   },
+  notifications_text_check: {
+    table: "notifications",
+    definition: ["btrim(title) <> ''::text", "char_length(title) <= 200", "char_length(body) <= 500", "'invitation'::text"],
+  },
+  notifications_read_check: { table: "notifications", definition: ["read_at IS NULL", "read_at >= created_at"] },
+  notifications_not_self_check: { table: "notifications", definition: ["actor_member_id IS NULL", "actor_member_id <> recipient_member_id"] },
+  notification_preferences_mandatory_check: { table: "notification_preferences", definition: ["category <> 'ACCOUNT'::notification_category", "enabled"] },
   projects_name_check: {
     table: "projects",
     definition: ["btrim(name) <> ''::text", "char_length(name) <= 120"],
@@ -167,6 +191,13 @@ export const partialIndexes: Record<
     columns: ["organization_id", "email"],
     predicate: "(status = 'PENDING'::invitation_status)",
   },
+  // One unread notification per recipient, type and record: what the application's ON CONFLICT relies on.
+  notifications_unread_key: {
+    table: "notifications",
+    unique: true,
+    columns: ["organization_id", "recipient_member_id", "type", "entity_id"],
+    predicate: "(read_at IS NULL)",
+  },
 };
 
 export const triggerFunctions = [
@@ -181,6 +212,7 @@ export const triggerFunctions = [
   "nexus_guard_payment",
   "nexus_assert_invoice_consistent",
   "nexus_guard_expense",
+  "nexus_guard_notification",
 ] as const;
 
 export type TriggerEvent = "INSERT" | "UPDATE" | "DELETE" | "TRUNCATE";
@@ -376,6 +408,15 @@ export const triggers: Record<string, TriggerContract> = {
     timing: "BEFORE",
     level: "ROW",
     events: ["UPDATE", "DELETE"],
+    conditional: false,
+  },
+  // A notification's recipient, type and record never change; a read one does not change at all (NX011).
+  notifications_immutable: {
+    table: "notifications",
+    function: "nexus_guard_notification",
+    timing: "BEFORE",
+    level: "ROW",
+    events: ["UPDATE"],
     conditional: false,
   },
   organization_members_serialize_owner_delete: {

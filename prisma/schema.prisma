@@ -257,13 +257,15 @@ model Organization {
   createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  members        OrganizationMember[]
-  departments    Department[]
-  invitations    Invitation[]
-  activityLogs   ActivityLog[]
-  projects       Project[]
-  projectMembers ProjectMember[]
-  tasks          Task[]
+  members                 OrganizationMember[]
+  departments             Department[]
+  invitations             Invitation[]
+  activityLogs            ActivityLog[]
+  notifications           Notification[]
+  notificationPreferences NotificationPreference[]
+  projects                Project[]
+  projectMembers          ProjectMember[]
+  tasks                   Task[]
 
   clients           Client[]
   invoices          Invoice[]
@@ -300,15 +302,18 @@ model OrganizationMember {
 
   departmentsManaged Department[] @relation("DepartmentManager")
 
-  clientsCreated    Client[]      @relation("ClientCreator")
-  invoicesCreated   Invoice[]     @relation("InvoiceCreator")
-  paymentsRecorded  Payment[]     @relation("PaymentRecorder")
-  paymentsReversed  Payment[]     @relation("PaymentReverser")
-  expensesSubmitted Expense[]     @relation("ExpenseSubmitter")
-  expensesReviewed  Expense[]     @relation("ExpenseReviewer")
-  expensesPaid      Expense[]     @relation("ExpensePayer")
-  invitationsSent   Invitation[]
-  activityLogs      ActivityLog[]
+  clientsCreated          Client[]                 @relation("ClientCreator")
+  invoicesCreated         Invoice[]                @relation("InvoiceCreator")
+  paymentsRecorded        Payment[]                @relation("PaymentRecorder")
+  paymentsReversed        Payment[]                @relation("PaymentReverser")
+  expensesSubmitted       Expense[]                @relation("ExpenseSubmitter")
+  expensesReviewed        Expense[]                @relation("ExpenseReviewer")
+  expensesPaid            Expense[]                @relation("ExpensePayer")
+  invitationsSent         Invitation[]
+  activityLogs            ActivityLog[]
+  notificationsReceived   Notification[]           @relation("NotificationRecipient")
+  notificationsCaused     Notification[]           @relation("NotificationActor")
+  notificationPreferences NotificationPreference[]
 
   projectsLed         Project[]       @relation("ProjectLead")
   projectsCreated     Project[]       @relation("ProjectCreator")
@@ -715,4 +720,89 @@ model Expense {
   @@index([organizationId, categoryId])
   @@index([organizationId, createdAt(sort: Desc)])
   @@map("expenses")
+}
+
+// ---------------------------------------------------------------------------
+// Notifications
+// ---------------------------------------------------------------------------
+
+/// What a notification is about. One value per event that notifies someone.
+enum NotificationType {
+  PROJECT_MEMBER_ADDED
+  PROJECT_STATUS_CHANGED
+  TASK_ASSIGNED
+  TASK_STATUS_CHANGED
+  EXPENSE_SUBMITTED
+  EXPENSE_APPROVED
+  EXPENSE_REJECTED
+  EXPENSE_PAID
+  PAYMENT_RECORDED
+  PAYMENT_REVERSED
+  INVITATION_ACCEPTED
+  ROLE_CHANGED
+
+  @@map("notification_type")
+}
+
+/// The groups a member can switch off. ACCOUNT cannot be switched off.
+enum NotificationCategory {
+  WORK
+  EXPENSES
+  FINANCE
+  ACCOUNT
+
+  @@map("notification_category")
+}
+
+/// A personal message to one member of one organization.
+///
+/// Not an audit record: it belongs to its recipient, is deleted when their
+/// membership ends, and carries its own text so that it reads the same later
+/// whatever happens to the record it is about. `entityId` is polymorphic and
+/// deliberately has no foreign key, like ActivityLog's.
+///
+/// At most one UNREAD notification exists per recipient, type and entity (a
+/// partial unique index in the migration): a repeated or retried event
+/// refreshes the unread one instead of adding another.
+model Notification {
+  id                String           @id @default(uuid(7)) @db.Uuid
+  organizationId    String           @map("organization_id") @db.Uuid
+  recipientMemberId String           @map("recipient_member_id") @db.Uuid
+  /// Who caused it. Null for the system.
+  actorMemberId     String?          @map("actor_member_id") @db.Uuid
+  type              NotificationType
+  title             String
+  body              String?
+  entityType        String           @map("entity_type")
+  entityId          String           @map("entity_id") @db.Uuid
+  /// Validated per type before writing: ids needed to build a link. Never secrets.
+  metadata          Json             @default("{}")
+  readAt            DateTime?        @map("read_at") @db.Timestamptz(3)
+  createdAt         DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  recipient    OrganizationMember  @relation("NotificationRecipient", fields: [organizationId, recipientMemberId], references: [organizationId, id], onDelete: Restrict)
+  actor        OrganizationMember? @relation("NotificationActor", fields: [organizationId, actorMemberId], references: [organizationId, id], onDelete: Restrict)
+
+  @@unique([organizationId, id])
+  @@index([organizationId, recipientMemberId, createdAt(sort: Desc)])
+  @@map("notifications")
+}
+
+/// A member's choice, in one organization, to receive a category or not.
+/// No row means the default: on.
+model NotificationPreference {
+  id             String               @id @default(uuid(7)) @db.Uuid
+  organizationId String               @map("organization_id") @db.Uuid
+  memberId       String               @map("member_id") @db.Uuid
+  category       NotificationCategory
+  enabled        Boolean
+  updatedAt      DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  organization Organization       @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  member       OrganizationMember @relation(fields: [organizationId, memberId], references: [organizationId, id], onDelete: Restrict)
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, memberId, category])
+  @@map("notification_preferences")
 }

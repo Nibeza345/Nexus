@@ -1,6 +1,8 @@
 import "server-only";
 
 import { recordActivity } from "@/server/audit/activity";
+import { memberName, notify } from "@/server/notifications/notify";
+import { quoted } from "@/server/notifications/types";
 import { db } from "@/server/db/client";
 import { searchTerm } from "@/server/db/like";
 import { conflict, forbidden, invalid, notFound } from "@/server/errors";
@@ -11,6 +13,7 @@ import {
   canLeadProject,
   OPEN_TASK_STATUSES,
   PROJECT_STATUSES,
+  projectStatusLabels,
   type ProjectAccess,
   type ProjectStatus,
 } from "@/server/rbac/projects";
@@ -226,6 +229,19 @@ export async function updateProject(context: TenantContext, projectId: string, i
       // Which fields changed, not their values.
       await recordActivity(tx, { ...audit, action: "project.updated", metadata: { fields: changed } });
     }
+    if (changed.includes("status")) {
+      // Everyone on the project, except whoever changed it.
+      const members = await tx.projectMember.findMany({ where: { organizationId, projectId: project.id }, select: { memberId: true } });
+      await notify(tx, {
+        organizationId,
+        actorMemberId: actor.memberId,
+        type: "PROJECT_STATUS_CHANGED",
+        entityId: project.id,
+        recipients: members.map((member) => member.memberId),
+        title: `${quoted(data.name)} is now ${projectStatusLabels[data.status].toLowerCase()}`,
+        body: `${await memberName(tx, organizationId, actor.memberId)} changed the project from ${projectStatusLabels[current.status].toLowerCase()} to ${projectStatusLabels[data.status].toLowerCase()}.`,
+      });
+    }
     if (leadChanges) {
       await ensureProjectMember(tx, organizationId, project.id, leadMemberId, actor.memberId);
       await recordActivity(tx, {
@@ -295,6 +311,15 @@ export async function addProjectMember(context: TenantContext, projectId: string
       entityType: "project",
       entityId: project.id,
       metadata: { memberId: member.id },
+    });
+    await notify(tx, {
+      organizationId,
+      actorMemberId: actor.memberId,
+      type: "PROJECT_MEMBER_ADDED",
+      entityId: project.id,
+      recipients: [member.id],
+      title: `You were added to ${quoted(project.name)}`,
+      body: `${await memberName(tx, organizationId, actor.memberId)} added you to the project.`,
     });
   });
 }

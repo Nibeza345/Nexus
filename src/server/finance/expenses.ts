@@ -1,6 +1,8 @@
 import "server-only";
 
 import { recordActivity } from "@/server/audit/activity";
+import { memberName, notify } from "@/server/notifications/notify";
+import { quoted } from "@/server/notifications/types";
 import { db } from "@/server/db/client";
 import { searchTerm } from "@/server/db/like";
 import { conflict, forbidden, notFound } from "@/server/errors";
@@ -15,9 +17,10 @@ import {
   type ExpenseStatus,
 } from "@/server/rbac/finance";
 import { can } from "@/server/rbac/permissions";
+import { ROLES } from "@/server/rbac/roles";
 import { assertTenantContext, type TenantContext } from "@/server/tenant/context";
 
-import { parseAmount, toStored } from "./money";
+import { displayStored, parseAmount, toStored } from "./money";
 import { FINANCE_PAGE_SIZE, line, minor, must, organizationCurrency, pageOf, paragraph, storedMoney, type Money } from "./shared";
 
 /**
@@ -323,7 +326,10 @@ export async function deleteExpense(context: TenantContext, expenseId: string): 
   });
 }
 
-/** One transition, written once: check, update, record. */
+/** Roles that hold `expenses:review`, for finding who to ask. `notify` checks the permission itself as well. */
+const REVIEWER_ROLES = ROLES.filter((role) => can(role, "expenses:review"));
+
+/** One transition, written once: check, update, record, notify. */
 async function transition(
   context: TenantContext,
   expenseId: string,
@@ -372,6 +378,39 @@ async function transition(
         await tx.expense.update({ where, data: { status: "PAID", paidAt: now, paidByMemberId: actor.memberId } });
         await recordActivity(tx, { ...audit, action: "expense.paid", metadata: { currency: expense.currency, amount } });
         break;
+    }
+
+    // Who is told. Submitting asks the people who can review it; a decision, or payment, answers the person who filed it.
+    if (action !== "reopen") {
+      const actorName = await memberName(tx, organizationId, actor.memberId);
+      const what = `${quoted(expense.title)} (${displayStored(amount, expense.currency)})`;
+      const target = { organizationId, actorMemberId: actor.memberId, entityId: expense.id };
+      if (action === "submit") {
+        const reviewers = await tx.organizationMember.findMany({
+          where: { organizationId, status: "ACTIVE", role: { in: REVIEWER_ROLES }, id: { not: actor.memberId } },
+          select: { id: true },
+          orderBy: { joinedAt: "asc" },
+          take: 100,
+        });
+        await notify(tx, {
+          ...target,
+          type: "EXPENSE_SUBMITTED",
+          recipients: reviewers.map((member) => member.id),
+          title: `${actorName} submitted an expense for approval`,
+          body: `${what} is waiting for a decision.`,
+        });
+      } else {
+        const outcome = { approve: ["EXPENSE_APPROVED", "approved"], reject: ["EXPENSE_REJECTED", "rejected"], pay: ["EXPENSE_PAID", "marked as paid"] } as const;
+        const [type, verb] = outcome[action];
+        await notify(tx, {
+          ...target,
+          type,
+          recipients: [expense.submittedByMemberId],
+          title: `Your expense was ${verb}`,
+          // The reason for a rejection is on the expense itself; it is not copied into the notification.
+          body: action === "reject" ? `${actorName} rejected ${what}. Open it to see why.` : `${actorName} ${verb} ${what}.`,
+        });
+      }
     }
   });
 }

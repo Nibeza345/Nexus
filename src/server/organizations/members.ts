@@ -1,6 +1,7 @@
 import "server-only";
 
 import { recordActivity } from "@/server/audit/activity";
+import { memberName, notify, purgeNotifications } from "@/server/notifications/notify";
 import { db } from "@/server/db/client";
 import { conflict, DomainError, forbidden, notFound } from "@/server/errors";
 import { can } from "@/server/rbac/permissions";
@@ -9,6 +10,7 @@ import {
   decideMemberAction,
   decideOwnershipTransfer,
   ROLE_AFTER_TRANSFER,
+  roleLabels,
   type Decision,
   type MemberAction,
   type MemberSnapshot,
@@ -148,6 +150,16 @@ async function manageMember(
           action: "member.role_changed",
           metadata: { from: target.role, to: action.newRole },
         });
+        // An account notice: the person whose access just changed is told, whatever their preferences.
+        await notify(tx, {
+          organizationId,
+          actorMemberId: actor.memberId,
+          type: "ROLE_CHANGED",
+          entityId: target.memberId,
+          recipients: [target.memberId],
+          title: `Your role is now ${roleLabels[action.newRole]}`,
+          body: `${await memberName(tx, organizationId, actor.memberId)} changed your role from ${roleLabels[target.role]} to ${roleLabels[action.newRole]}.`,
+        });
         break;
       case "suspend":
         await tx.organizationMember.update({ where, data: { status: "SUSPENDED" } });
@@ -167,6 +179,8 @@ async function manageMember(
         await clearWorkProfile(tx, organizationId, target.memberId, actor.memberId, "member_removed");
         await tx.organizationMember.update({ where, data: { status: "REMOVED", removedAt: new Date() } });
         await recordActivity(tx, { ...audit, action: "member.removed", metadata: { role: target.role } });
+        // Their notifications and preferences end with the membership (see purgeNotifications).
+        await purgeNotifications(tx, organizationId, target.memberId);
         break;
     }
   });
@@ -215,6 +229,7 @@ export async function leaveOrganization(context: TenantContext): Promise<void> {
       entityId: actor.memberId,
       metadata: { role: actor.role },
     });
+    await purgeNotifications(tx, organizationId, actor.memberId);
   });
 }
 
@@ -261,5 +276,16 @@ export async function transferOwnership(context: TenantContext, targetMemberId: 
         newOwnerPreviousRole: target.role,
       },
     });
+    if (target.role !== "OWNER") {
+      await notify(tx, {
+        organizationId,
+        actorMemberId: actor.memberId,
+        type: "ROLE_CHANGED",
+        entityId: target.memberId,
+        recipients: [target.memberId],
+        title: `Your role is now ${roleLabels.OWNER}`,
+        body: `${await memberName(tx, organizationId, actor.memberId)} transferred ownership of the organization to you.`,
+      });
+    }
   });
 }

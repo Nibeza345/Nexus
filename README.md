@@ -6,8 +6,9 @@ strict per-organization data isolation.
 
 > **Status:** authentication, organizations with role-based access and
 > invitations, projects and tasks, employees and departments, financial
-> management (clients, invoices, manual payments, expenses), and analytics
-> with CSV exports are built and tested. See [Roadmap](#roadmap).
+> management (clients, invoices, manual payments, expenses), analytics with
+> CSV exports, and in-app notifications with an activity timeline are built
+> and tested. See [Roadmap](#roadmap).
 >
 > NEXUS does not integrate with banks or payment gateways, and is not
 > accounting software. See [Finance](#finance).
@@ -1411,6 +1412,221 @@ zeros.
 - The page-level "could not be loaded" state replaces the whole section;
   there is no per-chart retry.
 
+## Notifications and activity
+
+Two different things that are easy to confuse, kept apart on purpose:
+
+- A **notification** is a personal message to one member, about one record,
+  when something happens to it that concerns them. It is theirs alone, it can
+  be read and it is eventually deleted.
+- The **activity timeline** is the organization's audit trail, read: who did
+  what, and when. It is permanent and nobody can edit it.
+
+Most events appear in the timeline and notify nobody. No event notifies
+everybody.
+
+| Page | Path |
+| ---- | ---- |
+| The signed-in member's notifications, and their preferences | `/[orgSlug]/notifications` |
+| The activity timeline | `/[orgSlug]/activity` |
+
+The bell in the header shows the member's unread count in the current
+organization and links to their notifications. Activity is a tab in the
+organization navigation. Services are in
+[`src/server/notifications/`](src/server/notifications) and
+[`src/server/activity/`](src/server/activity).
+
+> **Delivery.** Notifications are shown inside NEXUS only. Nothing is sent by
+> email, SMS or push, and nothing is real-time: the bell is counted when a
+> page is rendered, and again on every navigation and after every action.
+> There is no polling, no WebSocket and no background job.
+
+### What notifies whom
+
+| Event | Who is told | Category |
+| ----- | ----------- | -------- |
+| Added to a project | the member who was added | Projects and tasks |
+| A project's status changes | the project's members | Projects and tasks |
+| A task is assigned | the new assignee | Projects and tasks |
+| A task's status is changed by someone else | its assignee | Projects and tasks |
+| An expense is submitted | members who may review expenses | Expenses |
+| An expense is approved, rejected or marked paid | the member who filed it | Expenses |
+| A payment is recorded or reversed on an invoice | the member who created the invoice | Invoice payments |
+| An invitation is accepted | the member who sent it | Your membership |
+| A member's role changes, or ownership is transferred to them | that member | Your membership |
+
+Rules that apply to every row, decided in one function
+([`notify`](src/server/notifications/notify.ts)) from the database as it is
+at that moment, not by the caller:
+
+- **Never the person who did it.** The database refuses it as well.
+- **Only active members** of the organization. A suspended or removed member,
+  or an id from another organization, is told nothing.
+- **Only if their role, now, may see the record.** A payment notice needs
+  `finance:view`, a request to review needs `expenses:review`, news of an
+  invitation needs `invitations:manage`. Someone who created an invoice and
+  was later demoted gets no further financial notices.
+- **Not if they switched the category off** (except "Your membership").
+- At most 100 people per event.
+
+Not implemented, deliberately: **"task overdue"** (nothing in NEXUS runs on a
+schedule, so there is no moment at which a task becomes overdue to notify
+about; overdue work is on the task pages and in analytics), and **"you were
+invited"** (an invitee is not a member yet; they receive an email).
+
+### How a notification behaves
+
+- **Committed with the change.** A notification is written inside the same
+  transaction as the change it reports, right after the audit entry. Both
+  commit or neither does; there is no queue and no second step that could
+  fail on its own. Because it runs inside a business transaction it is
+  written not to fail for reasons of its own: long names are shortened to fit
+  rather than rejected.
+- **No duplicates.** There is at most one *unread* notification per recipient,
+  kind and record, enforced by a partial unique index that the insert
+  conflicts on. A repeated or retried event, or two concurrent requests,
+  refresh that one notification with the latest text instead of adding more.
+  A task moved four times shows one message saying where it is now. Once it
+  has been read, the next event creates a new one.
+- **Its own text.** Title and body are stored when it is created, so it reads
+  the same later whatever the record is renamed to. Metadata is a closed
+  shape per kind (ids needed for a link); a rejection's reason, a payment
+  reference and an invitee's address are never copied into a notification.
+- **Access is checked again when it is shown.** If the recipient can no
+  longer open the record (removed from the project, demoted, the record
+  gone), the stored text is not shown at all: a neutral sentence takes its
+  place and there is no link. Access regained, it reads as before.
+- **Read state.** Marking read, marking all read and opening (which marks
+  read and goes to the record) act on the caller's own notifications only.
+  Once read, a notification is fixed.
+- **Retention.** Notifications and preferences are **deleted when a
+  membership ends** (removal or leaving). A membership row is reused if the
+  person is invited back, so they return to an empty inbox and default
+  preferences, not to the messages of a membership that was over. A
+  suspended member cannot reach the organization at all; if reactivated, they
+  find their notifications as they left them, each still subject to the
+  access check above. Otherwise notifications are kept; there is no
+  expiry yet.
+
+### Preferences
+
+Each member chooses, **per organization**, whether to receive each of three
+categories: projects and tasks, expenses, invoice payments. The default is
+on. The choice is enforced when a notification is created, so switching a
+category off stops new ones; nothing already delivered is removed and
+nothing is delivered retroactively when it is switched back on. The fourth
+category, "Your membership" (role changes, accepted invitations), cannot be
+switched off: the form has no field for it and the database refuses a row
+that disables it. There are no email or other delivery preferences because
+there is no other delivery.
+
+### Who may see what in the activity timeline
+
+An entry is shown only to someone who could already see the record it is
+about. The rule is part of the query, for the count as well as the page, so
+nothing about a hidden entry leaks through a total, a page number, a filter
+or a search.
+
+| Entries about | Owner | Admin | Manager | Employee |
+| --- | :-: | :-: | :-: | :-: |
+| The organization, members, invitations, work profiles, departments | ✓ | ✓ | – | – |
+| Projects and their tasks | all | all | projects they are on | projects they are on |
+| Clients, invoices, payments, expense categories | ✓ | ✓ | ✓ | – |
+| Expenses | all | all | all | their own |
+
+- Owners and admins hold `activity:view_all`. For everyone else the timeline
+  is explicitly their own view, and the page says so.
+- Project and task entries follow the project list's visibility filter.
+  Finance entries follow `finance:view`; expense entries follow
+  `expenses:view_all`, otherwise the viewer's own.
+- Administration entries are for owners and admins only: they are about
+  people, including suspended and removed ones a manager cannot see. Being a
+  department's manager does not show its entries.
+- Seeing an entry grants nothing. A link to the record appears only where the
+  viewer may open it, and the record's page decides again.
+
+**Notifications** have a simpler rule: each member sees their own, and nobody
+sees anyone else's, whatever their role. An owner cannot read or mark a
+member's notifications. A notification id that belongs to someone else, or to
+another organization, is "not found", exactly like one that does not exist.
+
+### Reading the timeline
+
+Filters: category, what the entry is about, who did it, a date range (whole
+UTC days) and search. They live in the URL and are validated on the server;
+values outside the closed lists are ignored. Lists are paginated, 25 entries
+a page, newest first.
+
+**Historical accuracy.** A sentence is built only from what the entry itself
+recorded when the event happened: the action and its metadata (statuses,
+roles, amounts, invoice numbers, names of changed fields). The audit trail
+deliberately does not record project names, task titles, client names or
+expense titles, so a sentence says "Created a task (high priority)", never
+"Created 'Fix login'". Separately, and labelled "now called", the page shows
+what the record is called today, as a link if the viewer may open it.
+Renaming a project changes that label and nothing else. The few names the
+trail does record (a department's, an expense category's, the
+organization's) are quoted as they were then.
+
+**People.** An actor, or a person an entry refers to, is named only if the
+viewer may see them in the directory now: active members for everyone,
+anyone for owners and admins. Otherwise the entry says "a former member". A
+manager cannot filter by, or search for, someone they cannot see. Reading
+history restores nothing about a removed person.
+
+**Search** matches the kind of event ("approved", "invoice"), the names and
+numbers the entry recorded (a department's name, an invoice number), and the
+name of an actor the viewer may see. It does not search record names the
+trail does not hold. `%` and `_` are literal characters.
+
+**Immutable.** The timeline module only reads: it exports no function that
+writes. The table rejects `UPDATE`, `DELETE` and `TRUNCATE` (see
+[Database](#database)); this milestone did not touch those triggers.
+
+### What the database guarantees
+
+Independently of the application
+([migration](prisma/migrations/20261201175834_notifications/migration.sql)):
+
+- Notifications and preferences are tenant-owned tables like the others:
+  composite foreign keys including the organization for recipient, actor and
+  member, all `ON DELETE RESTRICT`; `organization_id` immutable. A
+  notification cannot be addressed to a member of another organization.
+- **Nobody is notified of their own action** (`CHECK`: actor ≠ recipient).
+- **One unread notification per recipient, kind and record** (partial unique
+  index). It is also the index behind the unread count.
+- **A notification stays the notification it was** (`NX011`): its recipient,
+  kind and record never change, and once read nothing about it changes; it
+  cannot be marked unread or reworded. While unread its text may be
+  refreshed, which is how a repeated event is folded into it.
+- Titles are not blank and bounded, bodies bounded, and the record is one of
+  the kinds the application notifies about; a read time is not before the
+  creation time (both are stamped by the database clock).
+- **"Your membership" cannot be switched off** (`CHECK`), and a member has at
+  most one choice per category.
+- Deleting a notification is allowed: notifications are personal, not an
+  audit record. Deleting a member who has notifications is not.
+
+### Known limitations
+
+- In-app only: no email, SMS, push or real-time delivery, and the bell does
+  not update until the next navigation or action.
+- No "task overdue" notification, and none for being invited.
+- A task's assignee is the only person told when its status changes; a
+  project's lead is not told when work is completed.
+- Coalescing means a busy record shows its latest state, not each step; the
+  full history is in the activity timeline.
+- Notifications are kept until the membership ends; there is no expiry, no
+  "mark as unread" and no way to delete one.
+- At most 100 people are notified per event; in a very large organization,
+  an expense submission reaches the first 100 reviewers.
+- The timeline cannot be searched by a project's or task's name, because the
+  trail does not record them, and a sentence does not name them.
+- For a member who is not an owner or admin, the timeline covers at most the
+  5,000 most recent projects they are on.
+- There is no export of the timeline.
+- Times are shown in UTC.
+
 ## Database
 
 PostgreSQL 17 through Prisma 7. The schema is in
@@ -1421,9 +1637,10 @@ conventions.
 `RateLimit` (the shape Better Auth's Prisma adapter expects) and
 `Organization`. Tenant-owned: `OrganizationMember`, `Department`,
 `Invitation`, `ActivityLog`, `Project`, `ProjectMember`, `Task`, `Client`,
-`Invoice`, `InvoiceItem`, `Payment`, `ExpenseCategory`, `Expense`.
+`Invoice`, `InvoiceItem`, `Payment`, `ExpenseCategory`, `Expense`,
+`Notification`, `NotificationPreference`.
 `Department` gained a manager and an archive state, and the membership row
-carries the work profile. There are six migrations; each is additive.
+carries the work profile. There are seven migrations; each is additive.
 
 **IDs** are UUIDv7 generated by Prisma Client and stored as native `uuid`.
 PostgreSQL 17 has no `uuidv7()`, so there is no database default: write
@@ -1446,8 +1663,8 @@ that creates the table, under a `HAND-WRITTEN SECTION` banner:
 | Kind | Objects |
 | ---- | ------- |
 | CHECK | department name and description bounded, archived department has no manager; job title bounded; organization slug format, brand colour, currency, next invoice number; invitation role is not `OWNER`, email is lowercase, send count ≥ 1; project name and task title not blank and bounded; project due date not before start; task `completed_at` set exactly when done; and the finance checks listed under [Finance](#what-the-database-guarantees-2): amounts, currency codes, invoice figures agreeing with each other, invoice and expense status agreeing with their other columns, reviewer is not submitter, a reversal recorded whole |
-| Partial unique index | one `PENDING` invitation per email per organization |
-| Triggers | `activity_logs` is append-only (no UPDATE, DELETE, TRUNCATE); `organization_id` immutable on each tenant-owned table; an issued invoice and its lines cannot change; a payment cannot be edited, deleted or truncated, only reversed once; a submitted expense's contents cannot change |
+| Partial unique index | one `PENDING` invitation per email per organization; one unread notification per recipient, kind and record |
+| Triggers | `activity_logs` is append-only (no UPDATE, DELETE, TRUNCATE); `organization_id` immutable on each tenant-owned table; an issued invoice and its lines cannot change; a payment cannot be edited, deleted or truncated, only reversed once; a submitted expense's contents cannot change; a notification's recipient, kind and record cannot change, and a read one cannot change at all |
 | Deferred constraint triggers | every live organization has an active owner; every project's lead is an active member; every department's manager is an active member; nobody is assigned to an archived department; an invoice's subtotal equals the sum of its lines and its amount paid equals the sum of its payments that are not reversed. Checked at commit |
 | Expression index | department names, and expense category names, unique per organization ignoring case |
 | Deferred foreign key (hand-edited to be deferrable) | a project's lead is one of the project's members |
@@ -1487,7 +1704,7 @@ organization change, `NX003` organization without an owner, `NX004` project
 lead not active, `NX005` department manager not active, `NX006` archived
 department in use, `NX007` issued invoice changed, `NX008` payment changed,
 `NX009` invoice disagrees with its lines or payments, `NX010` submitted
-expense changed), declared in
+expense changed, `NX011` notification changed), declared in
 [`src/server/db/sqlstate.ts`](src/server/db/sqlstate.ts). Read them from a
 Prisma error with `getSqlState()` in
 [`src/server/db/errors.ts`](src/server/db/errors.ts). Never send a database
@@ -1521,7 +1738,7 @@ src/
     (auth)/              Sign-in, sign-up, verify-email, forgot/reset password
     account/             Signed-in account page (password, devices)
     organizations/       The user's organizations; create one
-    [orgSlug]/           One organization: overview, projects, tasks, employees, departments, finance, analytics, members, settings
+    [orgSlug]/           One organization: overview, projects, tasks, employees, departments, finance, analytics, activity, notifications, members, settings
     api/auth/            Better Auth HTTP endpoints
     api/health/          Liveness/readiness probe
     design-system/       Living style guide
@@ -1541,6 +1758,8 @@ src/
     employees/           The employee directory and work profiles
     finance/             Money arithmetic; client, invoice, payment and expense services; the overview
     analytics/           Period resolution, comparisons, CSV encoding; read-only aggregate queries and exports
+    notifications/       What notifies whom; creating notifications inside business transactions; a member's own inbox and preferences
+    activity/            Describing audit entries from their own metadata; the visibility-scoped timeline query
     security/            Rate limiter, trusted client address
     audit/               Append-only activity log writer
     errors.ts            Domain errors with a closed list of reasons
@@ -1663,4 +1882,5 @@ script before first paint, so there is no flash on load.
   - [x] Clients, invoices, manual payments, expenses with approval, financial overview
   - [x] Analytics: KPIs with period comparisons, charts, drill-down, CSV exports
 - [ ] **Phase 5 — Advanced:** notifications, activity log, reporting, search, settings
+  - [x] In-app notifications with preferences; activity timeline
 - [ ] **Phase 6 — Quality and deployment:** test coverage, security review, production Docker image, CI/CD

@@ -375,6 +375,40 @@ export class Fixtures {
     return { id, categoryId };
   }
 
+  /** An unread notification to a member (the owner by default), about an arbitrary record. */
+  async notification(
+    organization: { id: string; owner: { id: string } },
+    columns: { recipientMemberId?: string; actorMemberId?: string | null; type?: string; entityId?: string; entityType?: string; title?: string } = {},
+  ): Promise<{ id: string; entityId: string }> {
+    const id = randomUUID();
+    const entityId = columns.entityId ?? randomUUID();
+    await this.pool.query(
+      `INSERT INTO notifications (id, organization_id, recipient_member_id, actor_member_id, type, title, entity_type, entity_id)
+       VALUES ($1, $2, $3, $4, $5::notification_type, $6, $7, $8)`,
+      [
+        id,
+        organization.id,
+        columns.recipientMemberId ?? organization.owner.id,
+        columns.actorMemberId ?? null,
+        columns.type ?? "TASK_ASSIGNED",
+        columns.title ?? "A notification",
+        columns.entityType ?? "task",
+        entityId,
+      ],
+    );
+    return { id, entityId };
+  }
+
+  async notificationPreference(organization: { id: string; owner: { id: string } }, category = "WORK", enabled = false): Promise<{ id: string }> {
+    const id = randomUUID();
+    await this.pool.query(
+      `INSERT INTO notification_preferences (id, organization_id, member_id, category, enabled, updated_at)
+       VALUES ($1, $2, $3, $4::notification_category, $5, now())`,
+      [id, organization.id, organization.owner.id, category, enabled],
+    );
+    return { id };
+  }
+
   /** Two unrelated organizations, each with an owner. */
   async twoTenants() {
     const [a, b] = await Promise.all([this.organization(), this.organization()]);

@@ -1,6 +1,7 @@
 import "server-only";
 
 import { recordActivity } from "@/server/audit/activity";
+import { memberName, notify } from "@/server/notifications/notify";
 import { db } from "@/server/db/client";
 import { searchTerm } from "@/server/db/like";
 import { conflict, forbidden, notFound } from "@/server/errors";
@@ -9,6 +10,7 @@ import { formatDate, isUuid, parseDate } from "@/server/projects/access";
 import {
   invoiceActions,
   INVOICE_STATUSES,
+  invoiceStatusLabels,
   isOverdue,
   PAYMENT_METHODS,
   paymentStatus,
@@ -22,6 +24,7 @@ import { assertTenantContext, type TenantContext } from "@/server/tenant/context
 
 import {
   calculateInvoice,
+  displayMoney,
   formatInvoiceNumber,
   formatQuantity,
   formatRate,
@@ -495,6 +498,16 @@ export async function recordPayment(context: TenantContext, invoiceId: string, i
       entityId: payment.id,
       metadata: { invoiceId: invoice.id, currency, amount: toStored(amount as bigint, currency), method: input.method },
     });
+    // Whoever raised the invoice learns that money was recorded against it, if they may still see finance.
+    await notify(tx, {
+      organizationId,
+      actorMemberId: actor.memberId,
+      type: "PAYMENT_RECORDED",
+      entityId: invoice.id,
+      recipients: [invoice.createdByMemberId],
+      title: `A payment was recorded on invoice ${invoice.number}`,
+      body: `${await memberName(tx, organizationId, actor.memberId)} recorded ${displayMoney(amount as bigint, currency)}. The invoice is now ${invoiceStatusLabels[paymentStatus(nowPaid, total)].toLowerCase()}.`,
+    });
     return payment;
   });
 }
@@ -537,6 +550,15 @@ export async function reversePayment(context: TenantContext, invoiceId: string, 
       entityType: "payment",
       entityId: payment.id,
       metadata: { invoiceId: invoice.id, currency, amount: toStored(minor(payment.amount, currency), currency) },
+    });
+    await notify(tx, {
+      organizationId,
+      actorMemberId: actor.memberId,
+      type: "PAYMENT_REVERSED",
+      entityId: invoice.id,
+      recipients: [invoice.createdByMemberId],
+      title: `A payment was reversed on invoice ${invoice.number}`,
+      body: `${await memberName(tx, organizationId, actor.memberId)} reversed a payment of ${displayMoney(minor(payment.amount, currency), currency)}. The invoice is now ${invoiceStatusLabels[paymentStatus(nowPaid, total)].toLowerCase()}.`,
     });
   });
 }

@@ -57,6 +57,10 @@ export const organizationNotices = {
   "category-saved": "Category saved.",
   "category-archived": "Category archived.",
   "category-restored": "Category restored.",
+  "notification-read": "Marked as read.",
+  "notifications-read": "All notifications marked as read.",
+  "notification-unavailable": "That notification is about something you can no longer open. It has been marked as read.",
+  "preferences-saved": "Notification preferences saved.",
   joined: "You have joined the organization.",
   "already-member": "You were already a member of this organization. Your role has not changed.",
 } as const;

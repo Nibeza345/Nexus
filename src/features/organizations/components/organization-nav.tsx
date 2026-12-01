@@ -16,6 +16,7 @@ export function OrganizationNav({ slug }: { slug: string }) {
     { href: `/${slug}/departments`, label: "Departments" },
     { href: `/${slug}/finance`, label: "Finance" },
     { href: `/${slug}/analytics`, label: "Analytics" },
+    { href: `/${slug}/activity`, label: "Activity" },
     { href: `/${slug}/members`, label: "Members" },
     { href: `/${slug}/settings`, label: "Settings" },
   ];

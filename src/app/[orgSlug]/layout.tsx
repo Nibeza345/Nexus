@@ -4,6 +4,7 @@ import { AppHeader } from "@/components/layout/app-header";
 import { PrivateContentMarker } from "@/components/security/private-content";
 import { Skeleton } from "@/components/ui/skeleton";
 import { OrganizationNav } from "@/features/organizations/components/organization-nav";
+import { countUnread } from "@/server/notifications/notifications";
 import { listOrganizationsForUser } from "@/server/organizations/organizations";
 import { requireTenant } from "@/server/tenant/require-tenant";
 
@@ -31,12 +32,13 @@ export default function OrganizationLayout({ children, params }: LayoutProps<"/[
 async function OrganizationFrame({ children, params }: LayoutProps<"/[orgSlug]">) {
   const { orgSlug } = await params;
   const context = await requireTenant(orgSlug);
-  const organizations = await listOrganizationsForUser(context.user.id);
+  // The unread count is the viewer's own, in this organization, counted on each request.
+  const [organizations, unread] = await Promise.all([listOrganizationsForUser(context.user.id), countUnread(context)]);
 
   return (
     <>
       <PrivateContentMarker />
-      <AppHeader organizations={organizations} currentSlug={context.organization.slug} />
+      <AppHeader organizations={organizations} currentSlug={context.organization.slug} unreadNotifications={unread} />
       <OrganizationNav slug={context.organization.slug} />
       <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-8 sm:px-6">
         <Suspense fallback={<PageSkeleton />}>{children}</Suspense>

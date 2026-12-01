@@ -1,6 +1,8 @@
 import "server-only";
 
 import { recordActivity } from "@/server/audit/activity";
+import { memberName, notify } from "@/server/notifications/notify";
+import { quoted } from "@/server/notifications/types";
 import { db } from "@/server/db/client";
 import { searchTerm } from "@/server/db/like";
 import { conflict, forbidden, invalid, notFound } from "@/server/errors";
@@ -12,6 +14,7 @@ import {
   TASK_STATUSES,
   type TaskPriority,
   type TaskStatus,
+  taskStatusLabels,
 } from "@/server/rbac/projects";
 import { assertTenantContext, type TenantContext } from "@/server/tenant/context";
 
@@ -158,6 +161,16 @@ export async function createTask(context: TenantContext, projectId: string, inpu
       entityId: task.id,
       metadata: { projectId: project.id, priority: data.priority, assigneeMemberId },
     });
+    await notify(tx, {
+      organizationId,
+      actorMemberId: actor.memberId,
+      type: "TASK_ASSIGNED",
+      entityId: task.id,
+      recipients: [assigneeMemberId],
+      title: `You were assigned ${quoted(data.title)}`,
+      body: `${await memberName(tx, organizationId, actor.memberId)} assigned you this task in ${quoted(project.name)}.`,
+      metadata: { projectId: project.id },
+    });
     return task;
   });
 }
@@ -213,6 +226,28 @@ export async function updateTask(
     if (statusChanges) {
       await recordActivity(tx, { ...audit, action: "task.status_changed", metadata: { from: task.status, to: input.status } });
     }
+    if (assigneeChanges || statusChanges) {
+      const actorName = await memberName(tx, organizationId, actor.memberId);
+      const target = { organizationId, actorMemberId: actor.memberId, entityId: task.id, metadata: { projectId: project.id } };
+      if (assigneeChanges) {
+        // The new assignee learns of the task as it now is, its status included: one message, not two.
+        await notify(tx, {
+          ...target,
+          type: "TASK_ASSIGNED",
+          recipients: [assigneeMemberId],
+          title: `You were assigned ${quoted(data.title)}`,
+          body: `${actorName} assigned you this task in ${quoted(project.name)}.`,
+        });
+      } else {
+        await notify(tx, {
+          ...target,
+          type: "TASK_STATUS_CHANGED",
+          recipients: [assigneeMemberId],
+          title: `${quoted(data.title)} is now ${taskStatusLabels[input.status].toLowerCase()}`,
+          body: `${actorName} moved your task from ${taskStatusLabels[task.status].toLowerCase()} to ${taskStatusLabels[input.status].toLowerCase()} in ${quoted(project.name)}.`,
+        });
+      }
+    }
   });
 }
 
@@ -256,6 +291,17 @@ export async function setTaskStatus(
       entityType: "task",
       entityId: task.id,
       metadata: { from: task.status, to: status },
+    });
+    // The assignee is told when someone else moves their task. Moving one's own task tells nobody.
+    await notify(tx, {
+      organizationId,
+      actorMemberId: actor.memberId,
+      type: "TASK_STATUS_CHANGED",
+      entityId: task.id,
+      recipients: [task.assigneeMemberId],
+      title: `${quoted(task.title)} is now ${taskStatusLabels[status].toLowerCase()}`,
+      body: `${await memberName(tx, organizationId, actor.memberId)} moved your task from ${taskStatusLabels[task.status].toLowerCase()} to ${taskStatusLabels[status].toLowerCase()} in ${quoted(project.name)}.`,
+      metadata: { projectId: project.id },
     });
   });
 }

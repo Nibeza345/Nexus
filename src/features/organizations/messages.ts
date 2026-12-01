@@ -35,6 +35,7 @@ export const reasonMessages: Record<DomainErrorReason, string> = {
   invoice_not_found: "That invoice could not be found.",
   payment_not_found: "That payment could not be found.",
   expense_not_found: "That expense could not be found.",
+  notification_not_found: "That notification could not be found.",
   expense_category_not_found: "That category could not be found.",
   self_review: "You cannot approve or reject your own expense. Someone else has to review it.",
   client_archived: "This client is archived. Restore them before invoicing them.",

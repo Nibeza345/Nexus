@@ -2,10 +2,11 @@ import "server-only";
 
 import type { InvitationStatus } from "@/generated/prisma/client";
 import { recordActivity } from "@/server/audit/activity";
+import { memberName, notify, purgeNotifications } from "@/server/notifications/notify";
 import { db } from "@/server/db/client";
 import { conflict, forbidden, notFound } from "@/server/errors";
 import { can } from "@/server/rbac/permissions";
-import { canInviteAs, type Role } from "@/server/rbac/roles";
+import { canInviteAs, roleLabels, type Role } from "@/server/rbac/roles";
 import { assertTenantContext, type TenantContext } from "@/server/tenant/context";
 
 import type { InvitationDelivery } from "./invitation-email";
@@ -577,6 +578,9 @@ export async function acceptInvitation(
         memberId = membership.id;
         role = invitation.role;
         outcome = "reactivated";
+        // The same membership row comes back to life. Nothing addressed to its previous life comes with it.
+        // (Removal already cleared it; this keeps the guarantee where the membership begins as well.)
+        await purgeNotifications(tx, invitation.organizationId, membership.id);
       } else {
         const created = await tx.organizationMember.create({
           data: {
@@ -601,6 +605,18 @@ export async function acceptInvitation(
         entityId: invitation.id,
         metadata: { role, outcome },
       });
+      if (outcome !== "already_member") {
+        // Whoever sent the invitation learns it was taken up, if they may still manage invitations.
+        await notify(tx, {
+          organizationId: invitation.organizationId,
+          actorMemberId: memberId,
+          type: "INVITATION_ACCEPTED",
+          entityId: invitation.id,
+          recipients: [invitation.invitedByMemberId],
+          title: `${await memberName(tx, invitation.organizationId, memberId)} accepted your invitation`,
+          body: `They joined the organization as ${roleLabels[role].toLowerCase()}.`,
+        });
+      }
       return { ok: true, organizationSlug: organization.slug, outcome };
     },
     { maxWait: 10_000, timeout: 20_000 },

@@ -33,6 +33,8 @@ export const NexusSqlState = {
   invoiceInconsistent: "NX009",
   /** A change to the contents of an expense after it was submitted, any change to a paid one, or a delete of either. */
   expenseImmutable: "NX010",
+  /** A change to who a notification is for or what it is about, or any change to one that has been read. */
+  notificationImmutable: "NX011",
 } as const;
 
 export type NexusSqlStateCode =

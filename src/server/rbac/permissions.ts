@@ -44,6 +44,11 @@ export const PERMISSIONS = [
   // section, and workload broken down by assignee. Without it a member sees
   // only their own workload.
   "analytics:view_team",
+  // The activity timeline. Every member has one; without this permission it
+  // holds only entries about records they can already open (their projects
+  // and tasks, their own expenses, and finance for those with finance:view).
+  // With it, the whole organization's history, administration included.
+  "activity:view_all",
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -75,6 +80,7 @@ export const ROLE_PERMISSIONS: Record<Role, ReadonlySet<Permission>> = {
     "expenses:pay",
     "expense_categories:manage",
     "analytics:view_team",
+    "activity:view_all",
   ]),
   MANAGER: new Set<Permission>([...EVERY_MEMBER, "finance:view", "expenses:view_all", "expenses:review", "analytics:view_team"]),
   EMPLOYEE: new Set(EVERY_MEMBER),
