@@ -96,13 +96,15 @@
   --input: oklch(0.89 0.008 264);
   --ring: oklch(0.62 0.12 268);
 
-  /* Chart series. Placeholder ramp; replaced with a validated categorical
-     palette when charts are introduced in Phase 4. */
-  --chart-1: oklch(0.47 0.17 268);
-  --chart-2: oklch(0.6 0.12 200);
-  --chart-3: oklch(0.65 0.14 155);
-  --chart-4: oklch(0.7 0.14 70);
-  --chart-5: oklch(0.6 0.18 20);
+  /* Chart series, in a fixed order. A categorical palette checked for
+     colour-vision deficiency and contrast in both themes; the dark values
+     below are the same hues stepped for the dark surface. Do not reorder:
+     the order is what keeps neighbouring series apart. */
+  --chart-1: #257de0;
+  --chart-2: #f47230;
+  --chart-3: #00b894;
+  --chart-4: #f2a600;
+  --chart-5: #ee7fac;
 
   --sidebar: oklch(0.975 0.004 264);
   --sidebar-foreground: oklch(0.27 0.02 264);
@@ -143,11 +145,11 @@
   --input: oklch(1 0 0 / 14%);
   --ring: oklch(0.6 0.12 268);
 
-  --chart-1: oklch(0.72 0.13 268);
-  --chart-2: oklch(0.74 0.1 200);
-  --chart-3: oklch(0.76 0.13 155);
-  --chart-4: oklch(0.8 0.13 75);
-  --chart-5: oklch(0.72 0.15 20);
+  --chart-1: #338ced;
+  --chart-2: #e76624;
+  --chart-3: #00a888;
+  --chart-4: #d28e05;
+  --chart-5: #e24d8b;
 
   --sidebar: oklch(0.185 0.013 264);
   --sidebar-foreground: oklch(0.9 0.008 264);

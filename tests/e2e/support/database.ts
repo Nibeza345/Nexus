@@ -281,3 +281,75 @@ export async function seedDraftInvoices(slug: string, clientId: string, count: n
     [slug, clientId, count],
   );
 }
+/**
+ * Projects and tasks for the analytics specs, inserted directly so that their
+ * dates can be placed on purpose (the UI always stamps "now"). Each helper is
+ * one statement, so the database's own rules (a lead is a member of their
+ * project, an assignee is on the project, a done task has a completion time)
+ * are checked exactly as they would be for the application.
+ */
+export async function seedProject(
+  slug: string,
+  leadEmail: string,
+  name: string,
+  options: { status?: "PLANNED" | "ACTIVE" | "ON_HOLD" | "COMPLETED"; dueInDays?: number | null; createdDaysAgo?: number } = {},
+): Promise<string> {
+  const [row] = await sql<{ id: string }>(
+    `WITH lead AS (
+       SELECT m.id, m.organization_id FROM organization_members m
+         JOIN organizations o ON o.id = m.organization_id JOIN users u ON u.id = m.user_id
+        WHERE o.slug = $1 AND u.email = $2
+     ), created AS (
+       INSERT INTO projects (id, organization_id, name, status, start_date, due_date, lead_member_id, created_by_member_id, created_at, updated_at)
+       SELECT gen_random_uuid(), lead.organization_id, $3, $4::project_status, current_date - 400,
+              CASE WHEN $5::int IS NULL THEN NULL ELSE (now() AT TIME ZONE 'UTC')::date + $5::int END,
+              lead.id, lead.id, now() - make_interval(days => $6::int), now()
+         FROM lead
+       RETURNING id, organization_id, lead_member_id
+     ), membership AS (
+       INSERT INTO project_members (id, organization_id, project_id, member_id, added_by_member_id)
+       SELECT gen_random_uuid(), organization_id, id, lead_member_id, lead_member_id FROM created
+     )
+     SELECT id FROM created`,
+    [slug, leadEmail.toLowerCase(), name, options.status ?? "ACTIVE", options.dueInDays ?? null, options.createdDaysAgo ?? 0],
+  );
+  if (!row) throw new Error(`Could not create project ${name} in ${slug}`);
+  return row.id;
+}
+
+/** Puts an existing member of the organization on a project. */
+export async function seedProjectMember(projectId: string, email: string): Promise<void> {
+  await sql(
+    `INSERT INTO project_members (id, organization_id, project_id, member_id, added_by_member_id)
+     SELECT gen_random_uuid(), p.organization_id, p.id, m.id, p.lead_member_id
+       FROM projects p JOIN organization_members m ON m.organization_id = p.organization_id JOIN users u ON u.id = m.user_id
+      WHERE p.id = $1 AND u.email = $2`,
+    [projectId, email.toLowerCase()],
+  );
+}
+
+export async function seedTask(
+  projectId: string,
+  title: string,
+  options: {
+    status?: "TODO" | "IN_PROGRESS" | "IN_REVIEW" | "DONE" | "CANCELLED";
+    priority?: "LOW" | "MEDIUM" | "HIGH" | "URGENT";
+    assigneeEmail?: string;
+    dueInDays?: number | null;
+    createdDaysAgo?: number;
+    completedDaysAgo?: number;
+  } = {},
+): Promise<void> {
+  const status = options.status ?? "TODO";
+  await sql(
+    `INSERT INTO tasks (id, organization_id, project_id, title, status, priority, due_date, assignee_member_id, created_by_member_id, completed_at, created_at, updated_at)
+     SELECT gen_random_uuid(), p.organization_id, p.id, $2, $3::task_status, $4::task_priority,
+            CASE WHEN $5::int IS NULL THEN NULL ELSE (now() AT TIME ZONE 'UTC')::date + $5::int END,
+            (SELECT m.id FROM organization_members m JOIN users u ON u.id = m.user_id WHERE m.organization_id = p.organization_id AND u.email = $6),
+            p.lead_member_id,
+            CASE WHEN $3 = 'DONE' THEN now() - make_interval(days => $8::int) ELSE NULL END,
+            now() - make_interval(days => $7::int), now()
+       FROM projects p WHERE p.id = $1`,
+    [projectId, title, status, options.priority ?? "MEDIUM", options.dueInDays ?? null, options.assigneeEmail?.toLowerCase() ?? null, options.createdDaysAgo ?? 0, options.completedDaysAgo ?? 0],
+  );
+}

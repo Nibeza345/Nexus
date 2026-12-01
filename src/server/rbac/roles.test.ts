@@ -411,6 +411,7 @@ describe("permissions", () => {
     "expenses:review": [true, true, true, false],
     "expenses:pay": [true, true, false, false],
     "expense_categories:manage": [true, true, false, false],
+    "analytics:view_team": [true, true, true, false],
   };
 
   it.each(PERMISSIONS)("%s", (permission) => {

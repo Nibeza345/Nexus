@@ -37,6 +37,13 @@ export const PERMISSIONS = [
   "expenses:review",
   "expenses:pay",
   "expense_categories:manage",
+  // Analytics. Every member has an analytics page; what it aggregates is
+  // decided section by section from the permissions above and from project
+  // visibility (see server/analytics/access.ts). This one permission covers
+  // what is about other people rather than about records: the workforce
+  // section, and workload broken down by assignee. Without it a member sees
+  // only their own workload.
+  "analytics:view_team",
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -67,8 +74,9 @@ export const ROLE_PERMISSIONS: Record<Role, ReadonlySet<Permission>> = {
     "expenses:review",
     "expenses:pay",
     "expense_categories:manage",
+    "analytics:view_team",
   ]),
-  MANAGER: new Set<Permission>([...EVERY_MEMBER, "finance:view", "expenses:view_all", "expenses:review"]),
+  MANAGER: new Set<Permission>([...EVERY_MEMBER, "finance:view", "expenses:view_all", "expenses:review", "analytics:view_team"]),
   EMPLOYEE: new Set(EVERY_MEMBER),
 };
 
