@@ -1627,6 +1627,79 @@ Independently of the application
 - There is no export of the timeline.
 - Times are shown in UTC.
 
+## Settings and administration
+
+Settings live in two places, because they belong to two different things.
+
+**Your account** (`/account`) is about the person, and follows them into
+every organization:
+
+- **Profile.** The display name can be changed. It is trimmed, inner
+  whitespace is collapsed, and it must be 1 to 100 characters on one line (no
+  control characters). The same rule (`src/lib/display-name.ts`) is applied
+  by the form and by the auth layer. The email address is shown with its
+  verification state and cannot be changed.
+- **Security.** A summary of what protects the account as it is (confirmed
+  email, sign-in method, number of signed-in devices, and a plain statement
+  that two-step verification is not available), and the password change,
+  which needs the current password and signs out every other device.
+- **Devices.** Every session, with sign-out for one or for all others.
+- **Organizations.** Each organization the person belongs to, their role in
+  it, and links to its settings and to their notification preferences there.
+- **Preferences.** Theme is kept in the browser; notification preferences
+  are per organization.
+
+**An organization's administration** is three existing pages tied together by
+one row of links (`SettingsNav`): *Organization* (`/{slug}/settings`: name,
+brand colour, currency, time zone, its permanent address and member count,
+leaving, transferring ownership, deleting), *Members and invitations*
+(`/{slug}/members`) and *Departments*. The row also links to the viewer's own
+notification preferences and account. It is navigation only: every page and
+every service still decides for itself what a role may see and do, and a role
+that may only read a page gets it read-only. The roles, the rules for
+changing them and the ownership invariant are unchanged and are described
+under [Roles](#roles).
+
+Destructive operations ask twice: leaving and transferring ownership show a
+confirmation step before anything is sent, removing a member confirms, and
+deleting an organization requires typing its address. The confirmation is a
+courtesy of the interface; the rules themselves are enforced by the services
+and the database whatever a request looks like.
+
+### The profile endpoint
+
+Changing a name goes through Better Auth's `/update-user`, which by itself
+would also accept a picture address and any additional user field. A request
+hook narrows it: the body must be an object with exactly one field, `name`,
+holding a valid name, or the request is refused with 400 and nothing is
+changed. (Extra fields are refused, not dropped: a hook's replacement body
+is merged with the original, so dropping them there is not possible.) The
+endpoint acts on the session's own user only (there is no user id in the
+request to aim at anyone else), requires a same-origin request, and is rate
+limited to 10 changes per 10 minutes per client address. `/change-email` and
+`/delete-user` are disabled and answer 404.
+
+### Known limitations
+
+These are deliberate, and nothing in the interface suggests otherwise:
+
+- **No email change.** The address is the sign-in identity; changing it
+  safely needs confirmation from both the old and the new address, and that
+  flow is not built.
+- **No profile pictures or organization logos.** There is no file storage,
+  and accepting a remote image address would let one member make every
+  colleague's browser request a URL of their choosing.
+- **No two-step verification, single sign-on, passkeys or recovery codes.**
+- **No account deletion.** A person can leave every organization, but the
+  account remains.
+- **An organization's address (slug) cannot be changed**, and there is no
+  free-text description of an organization.
+- A change of display name is not written to any organization's activity
+  log: the name belongs to the person, not to an organization. It takes
+  effect everywhere at once, including in existing activity entries, which
+  name people by their current name.
+- No per-account language, date-format or time-zone preference.
+
 ## Database
 
 PostgreSQL 17 through Prisma 7. The schema is in
@@ -1883,4 +1956,5 @@ script before first paint, so there is no flash on load.
   - [x] Analytics: KPIs with period comparisons, charts, drill-down, CSV exports
 - [ ] **Phase 5 — Advanced:** notifications, activity log, reporting, search, settings
   - [x] In-app notifications with preferences; activity timeline
+  - [x] Account settings and organization administration
 - [ ] **Phase 6 — Quality and deployment:** test coverage, security review, production Docker image, CI/CD

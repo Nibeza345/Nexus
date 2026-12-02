@@ -11,9 +11,34 @@ import {
   revokeOtherSessionsAction,
   revokeSessionAction,
   signOutAction,
+  updateProfileAction,
 } from "../actions";
 import { idleState } from "@/lib/form-state";
 import { Field, FormMessage, SubmitButton } from "@/components/forms/form-controls";
+
+/** The display name. It is the only personal detail that can be edited here. */
+export function ProfileForm({ name }: { name: string }) {
+  const [state, action, pending] = useActionState(updateProfileAction, idleState);
+
+  return (
+    <form action={action} className="max-w-sm space-y-4" noValidate data-testid="profile-form">
+      <FormMessage state={state} />
+      <Field
+        name="name"
+        label="Display name"
+        autoComplete="name"
+        maxLength={100}
+        required
+        defaultValue={state.values?.name ?? name}
+        hint="Shown to other members of your organizations, next to what you do."
+        state={state}
+      />
+      <SubmitButton pending={pending} size="default" className="w-auto">
+        Save name
+      </SubmitButton>
+    </form>
+  );
+}
 
 export function ChangePasswordForm() {
   const [state, action, pending] = useActionState(changePasswordAction, idleState);

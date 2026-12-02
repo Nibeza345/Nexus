@@ -106,6 +106,18 @@ export async function registerAndVerify(page: Page, email = uniqueEmail(), passw
 }
 
 export async function signIn(page: Page, email: string, password = PASSWORD) {
+  // Straight after signing out, the sign-in page reloads itself once to throw
+  // away the document that showed the previous user's data (SignedOutGuard).
+  // A navigation started during that reload is interrupted by it, so wait for
+  // the fresh document: the one that has never held private content.
+  if (new URL(page.url(), "http://localhost").pathname === "/sign-in") {
+    await page.waitForFunction(
+      () =>
+        (globalThis as Record<symbol, unknown>)[Symbol.for("nexus.documentHasShownPrivateContent")] !== true &&
+        document.querySelector("[data-private-content]") === null,
+    );
+    await page.waitForLoadState("load");
+  }
   await page.goto("/sign-in");
   await page.getByLabel("Email").fill(email);
   await page.getByLabel("Password").fill(password);

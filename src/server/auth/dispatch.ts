@@ -23,6 +23,7 @@ export type AuthEndpoint =
   | "/request-password-reset"
   | "/reset-password"
   | "/change-password"
+  | "/update-user"
   | "/revoke-session"
   | "/revoke-other-sessions";
 

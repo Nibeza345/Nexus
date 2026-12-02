@@ -2,10 +2,11 @@ import "server-only";
 
 import type { BetterAuthOptions } from "better-auth";
 import { prismaAdapter } from "better-auth/adapters/prisma";
-import { createAuthMiddleware } from "better-auth/api";
+import { APIError, createAuthMiddleware } from "better-auth/api";
 import { nextCookies } from "better-auth/next-js";
 
 import type { PrismaClient } from "@/generated/prisma/client";
+import { normalizeDisplayName } from "@/lib/display-name";
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "@/lib/password-policy";
 import type { EmailMessage, Mailer } from "@/server/email/mailer";
 
@@ -21,8 +22,17 @@ import { hashPassword, verifyPassword } from "./password";
 export const AUTH_BASE_PATH = "/api/auth";
 export const COOKIE_PREFIX = "nexus";
 
-/** Better Auth routes that are not reachable over HTTP at all. */
-export const DISABLED_PATHS = ["/verify-email"] as const;
+/**
+ * Better Auth routes that are not reachable over HTTP at all.
+ *
+ * `/verify-email` is replaced by a Server Action (see below). The other two
+ * are account operations NEXUS does not offer: changing the sign-in address
+ * and deleting the account. Better Auth already refuses both while they are
+ * not configured; listing them here makes that a property of this file
+ * rather than of a library default, so neither can start working by
+ * accident.
+ */
+export const DISABLED_PATHS = ["/verify-email", "/change-email", "/delete-user"] as const;
 
 const MINUTE = 60;
 const HOUR = 60 * MINUTE;
@@ -43,6 +53,9 @@ export const RATE_LIMIT_RULES = {
   "/reset-password": { window: 10 * MINUTE, max: 5 },
   "/send-verification-email": { window: 10 * MINUTE, max: 3 },
   "/change-password": { window: 10 * MINUTE, max: 5 },
+  // Editing a profile is rare. A tight limit costs a person nothing and
+  // stops the endpoint being used to churn a name that others see.
+  "/update-user": { window: 10 * MINUTE, max: 10 },
 } as const;
 
 export interface AuthDependencies {
@@ -207,6 +220,21 @@ export function createAuthOptions(deps: AuthDependencies) {
           return {
             context: { ...ctx, body: { ...ctx.body, revokeOtherSessions: true } },
           };
+        }
+        // A profile update changes the display name and nothing else. Better
+        // Auth's endpoint would also accept an image address and any other
+        // user field a future version adds. A request that carries anything
+        // besides a valid name is refused outright: a hook's returned body is
+        // merged into the original, not substituted for it, so extra fields
+        // cannot be dropped here, only rejected. This is enforced here, not
+        // only in the account form, because the endpoint is reachable
+        // directly over HTTP by anyone with a session.
+        if (ctx.path === "/update-user") {
+          const body: unknown = ctx.body;
+          const fields = typeof body === "object" && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : null;
+          const name = fields !== null && Object.keys(fields).every((key) => key === "name") ? normalizeDisplayName(fields.name) : null;
+          if (name === null) throw new APIError("BAD_REQUEST", { code: "VALIDATION_ERROR", message: "Invalid profile update" });
+          return { context: { ...ctx, body: { name } } };
         }
       }),
     },

@@ -216,6 +216,9 @@ export function TransferOwnershipForm({
   candidates: { id: string; name: string; role: Role }[];
 }) {
   const [state, action, pending] = useActionState(transferOwnershipAction, idleState);
+  // Handing over ownership cannot be undone by the person doing it: they become an admin, and only the
+  // new owner could hand it back. So it is asked twice, like leaving and deleting.
+  const [confirming, setConfirming] = useState(false);
 
   if (candidates.length === 0) {
     return (
@@ -242,9 +245,29 @@ export function TransferOwnershipForm({
           ))}
         </NativeSelect>
       </div>
-      <SubmitButton pending={pending} size="default" variant="outline" className="w-auto">
-        Transfer ownership
-      </SubmitButton>
+      {confirming ? (
+        <div className="space-y-2 rounded-lg border p-3" role="group" aria-label="Confirm transfer of ownership" data-testid="transfer-confirmation">
+          <p className="text-sm text-muted-foreground">
+            The person you chose becomes an owner at once and you become an admin. You will not be able to take ownership back yourself.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <SubmitButton pending={pending} size="default" variant="destructive" className="w-auto">
+              Yes, transfer ownership
+            </SubmitButton>
+            <button
+              type="button"
+              className="text-sm text-muted-foreground underline-offset-4 hover:underline"
+              onClick={() => setConfirming(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button type="button" className="rounded-lg border px-2.5 py-1.5 text-sm font-medium hover:bg-muted" onClick={() => setConfirming(true)}>
+          Transfer ownership
+        </button>
+      )}
     </form>
   );
 }

@@ -20,6 +20,7 @@ import {
   changePasswordSchema,
   emailOnlySchema,
   fieldErrorsOf,
+  profileSchema,
   resetPasswordSchema,
   revokeSessionSchema,
   signInSchema,
@@ -172,6 +173,28 @@ export async function changePasswordAction(_previous: FormState, form: FormData)
   // Redirect rather than return a success state: the new session cookie
   // re-renders the page and remounts this form, which would drop the state.
   redirect(accountPathWithNotice("password-changed"));
+}
+
+/**
+ * Changes the signed-in person's display name. The request names nobody: the
+ * account is the one the session cookie belongs to, and the auth layer
+ * accepts a name and nothing else (see the `/update-user` hook).
+ */
+export async function updateProfileAction(_previous: FormState, form: FormData): Promise<FormState> {
+  await requireSession(ACCOUNT_PATH);
+
+  const values = { name: text(form, "name") };
+  const parsed = profileSchema.safeParse(values);
+  if (!parsed.success) {
+    return { status: "error", fieldErrors: fieldErrorsOf(parsed.error), values };
+  }
+
+  const result = await dispatchAuth("/update-user", { method: "POST", body: { name: parsed.data.name } });
+  if (!result.ok) return failure(result.error, values);
+
+  // The name is shown throughout every organization the person belongs to.
+  revalidatePath("/", "layout");
+  redirect(accountPathWithNotice("profile-saved"));
 }
 
 export async function revokeSessionAction(_previous: FormState, form: FormData): Promise<FormState> {

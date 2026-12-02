@@ -12,6 +12,7 @@ export const accountNotices = {
   "password-changed": "Password changed. You have been signed out on your other devices.",
   "device-signed-out": "That device has been signed out.",
   "devices-signed-out": "All other devices have been signed out.",
+  "profile-saved": "Your name has been updated.",
 } as const;
 
 export type AccountNotice = keyof typeof accountNotices;

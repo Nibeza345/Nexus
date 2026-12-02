@@ -6,6 +6,7 @@ import { Notice } from "@/features/auth/components/auth-card";
 import { RoleBadge, StatusBadge } from "@/features/organizations/components/badges";
 import { InvitationActions, InviteMemberForm } from "@/features/organizations/components/invitation-forms";
 import { MemberActions } from "@/features/organizations/components/member-actions";
+import { SettingsNav } from "@/features/organizations/components/settings-nav";
 import { isWarningNotice, organizationNoticeFor } from "@/features/organizations/notices";
 import { INVITATION_MAX_SENDS } from "@/server/organizations/invitation-token";
 import { listInvitations, type InvitationListItem } from "@/server/organizations/invitations";
@@ -39,6 +40,7 @@ export default async function MembersPage({ params, searchParams }: PageProps<"/
 
   return (
     <div className="space-y-6">
+      <SettingsNav slug={context.organization.slug} canManageMembers={canManage} />
       {notice ? <Notice tone={isWarningNotice(query.notice) ? "warning" : "success"}>{notice}</Notice> : null}
       <header>
         <h1 className="text-2xl font-semibold tracking-tight">Members</h1>

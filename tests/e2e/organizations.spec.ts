@@ -500,7 +500,8 @@ test.describe("ownership, leaving and deleting", () => {
 
     await page.goto(`/${slug}/settings`);
     await page.getByLabel("New owner").selectOption({ label: "Nia Next (Manager)" });
-    await page.getByRole("button", { name: "Transfer ownership" }).click();
+    await page.getByRole("button", { name: "Transfer ownership", exact: true }).click();
+    await page.getByRole("button", { name: "Yes, transfer ownership" }).click();
 
     await expect(page).toHaveURL(new RegExp(`/${slug}/settings\\?notice=ownership-transferred$`));
     await expect(page.getByRole("status")).toHaveText("Ownership transferred. You are now an admin.");
