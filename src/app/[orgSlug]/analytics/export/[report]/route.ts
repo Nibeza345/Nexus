@@ -11,6 +11,7 @@ import { isUuid } from "@/server/projects/access";
 import { TASK_PRIORITIES, TASK_STATUSES } from "@/server/rbac/projects";
 import type { TenantContext } from "@/server/tenant/context";
 import { requireTenant } from "@/server/tenant/require-tenant";
+import { logServerError } from "@/lib/error-report";
 
 /**
  * CSV exports of the analytics reports.
@@ -91,7 +92,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ orgS
         if (next.done) controller.close();
         else controller.enqueue(encoder.encode(next.value));
       } catch (error) {
-        console.error("[analytics] export failed", { report, kind: error instanceof Error ? error.name : typeof error });
+        logServerError("analytics-export", { report }, error);
         controller.error(error);
       }
     },

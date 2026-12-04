@@ -206,6 +206,91 @@ test.describe("organization administration", () => {
   });
 });
 
+test.describe("ownership needs a recent sign-in, by every route", () => {
+  test("a session that is no longer recent cannot make anyone an owner, transfer ownership or delete the organization", async ({ page, browser }) => {
+    const { email } = await registerAndVerify(page);
+    const slug = await createOrganization(page, "Long Session Ltd");
+    const accomplice = await newUser(browser, "Ada Accomplice");
+    const bystander = await newUser(browser, "Ben Bystander");
+    await addMember(slug, accomplice.email, "ADMIN");
+    await addMember(slug, bystander.email, "EMPLOYEE");
+    await bystander.context.close();
+
+    // The owner's session, as it would be on a device left signed in since this morning.
+    await sql(`UPDATE sessions s SET created_at = now() - interval '11 minutes' FROM users u WHERE u.id = s.user_id AND lower(u.email) = lower($1)`, [email]);
+    const REAUTHENTICATE = "For your security, sign out and sign in again before doing this.";
+
+    // Promoting someone to owner would give them everything a transfer does. It is refused the same way.
+    await page.goto(`/${slug}/members`);
+    const row = page.getByTestId("member-row").filter({ hasText: accomplice.email });
+    const promote = await captureAction(page, `/${slug}/members`, async () => {
+      await row.getByLabel("New role for Ada Accomplice").selectOption("OWNER");
+      await row.getByRole("button", { name: "Change role of Ada Accomplice" }).click();
+    });
+    await expect(page.getByText(REAUTHENTICATE).filter({ visible: true })).toBeVisible();
+    expect(await membership(slug, accomplice.email)).toMatchObject({ role: "ADMIN", status: "ACTIVE" });
+    // Replayed directly, for the other member too: still refused.
+    const bystanderId = (await sql<{ id: string }>(
+      `SELECT m.id FROM organization_members m JOIN users u ON u.id = m.user_id JOIN organizations o ON o.id = m.organization_id WHERE o.slug = $1 AND lower(u.email) = lower($2)`,
+      [slug, bystander.email],
+    ))[0]!.id;
+    await replayAction(page.context(), promote, { memberId: bystanderId });
+    expect(await membership(slug, bystander.email)).toMatchObject({ role: "EMPLOYEE" });
+    expect(await sql(`SELECT 1 FROM organization_members m JOIN organizations o ON o.id = m.organization_id WHERE o.slug = $1 AND m.role = 'OWNER'`, [slug])).toHaveLength(1);
+
+    // An ordinary role change does not need a recent sign-in.
+    await replayAction(page.context(), promote, { memberId: bystanderId, role: "MANAGER" });
+    expect(await membership(slug, bystander.email)).toMatchObject({ role: "MANAGER" });
+
+    // Transfer and deletion were already protected, and still are.
+    await page.goto(`/${slug}/settings`);
+    await page.getByLabel("New owner").selectOption({ label: "Ada Accomplice (Admin)" });
+    await page.getByRole("button", { name: "Transfer ownership", exact: true }).click();
+    await page.getByRole("button", { name: "Yes, transfer ownership" }).click();
+    await expect(page.getByText(REAUTHENTICATE).filter({ visible: true })).toBeVisible();
+    expect(await membership(slug, email)).toMatchObject({ role: "OWNER" });
+    await page.getByLabel(/to confirm/).fill(slug);
+    await page.getByRole("button", { name: "Delete organization" }).click();
+    await expect(page.getByText(REAUTHENTICATE).filter({ visible: true })).toHaveCount(2);
+    expect(await sql(`SELECT 1 FROM organizations WHERE slug = $1 AND deleted_at IS NULL`, [slug])).toHaveLength(1);
+
+    // After signing in again, the promotion goes through.
+    await page.goto("/account");
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
+    await expect(page).toHaveURL(/\/sign-in$/);
+    await signIn(page, email);
+    await expect(page).toHaveURL(/\/organizations$/);
+    await page.goto(`/${slug}/members`);
+    const again = page.getByTestId("member-row").filter({ hasText: accomplice.email });
+    await again.getByLabel("New role for Ada Accomplice").selectOption("OWNER");
+    await again.getByRole("button", { name: "Change role of Ada Accomplice" }).click();
+    await expect(page).toHaveURL(/notice=role-changed$/);
+    expect(await membership(slug, accomplice.email)).toMatchObject({ role: "OWNER", status: "ACTIVE" });
+    await accomplice.context.close();
+  });
+
+  test("an organization's name is one line of plain text, whatever the request says", async ({ page }) => {
+    await registerAndVerify(page);
+    const slug = await createOrganization(page, "Plain Name Co");
+    await page.goto(`/${slug}/settings`);
+    const save = await captureAction(page, `/${slug}/settings`, async () => {
+      await page.getByLabel("Organization name").fill("Plain Name Company");
+      await page.getByRole("button", { name: "Save settings" }).click();
+    });
+    await expect(page).toHaveURL(/notice=settings-saved$/);
+
+    // The form field cannot hold a line break; a forged request can try.
+    const name = async () => (await sql<{ name: string }>(`SELECT name FROM organizations WHERE slug = $1`, [slug]))[0]!.name;
+    expect(save.body).toContain("Plain Name Company");
+    for (const injected of ["Acme\nBcc: victim@example.test", "Acme\u202eoC", "Acme\u2066Co"]) {
+      const body = save.body.replace("Plain Name Company", injected);
+      const response = await replayAction(page.context(), { ...save, body });
+      expect(await response.text()).not.toMatch(LEAK);
+      expect(await name()).toBe("Plain Name Company");
+    }
+  });
+});
+
 test.describe("what account settings cannot be made to do", () => {
   test("a replayed or hand-made profile request only ever reaches the sender's own name", async ({ page, browser }) => {
     const anna = await registerAndVerify(page);

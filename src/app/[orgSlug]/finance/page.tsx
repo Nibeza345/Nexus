@@ -123,7 +123,8 @@ export default async function FinanceOverviewPage({ params, searchParams }: Page
           <h2 id={`currency-${row.currency}`} className="text-base font-semibold">
             {row.currency}
           </h2>
-          <dl className="grid gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-2 lg:grid-cols-4">
+          {/* Seven figures: the last spans two columns so no empty cell shows the grid's own colour. */}
+          <dl className="grid gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-2 sm:[&>*:last-child]:col-span-2 lg:grid-cols-4">
             <Figure
               label="Invoiced"
               value={row.invoiced}

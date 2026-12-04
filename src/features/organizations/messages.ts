@@ -1,5 +1,6 @@
 import type { FormState } from "@/lib/form-state";
 import { DomainError, type DomainErrorReason } from "@/server/errors";
+import { logServerError } from "@/lib/error-report";
 
 /**
  * User-facing copy for every reason the business layer can refuse a request.
@@ -74,16 +75,14 @@ export const GENERIC_FAILURE = "Something went wrong. Try again.";
  * Turns anything thrown by a service into a form state.
  *
  * A DomainError becomes its message. Everything else (a database error, a
- * bug) is logged by kind only and replaced with a generic message, so no
- * SQL, constraint name, row content or stack trace can reach a response.
+ * bug) is logged on the server (its class, code and origin, never its
+ * message: see src/lib/error-report.ts) and replaced with a generic message,
+ * so no SQL, constraint name, row content or stack trace can reach a response.
  */
 export function failureState(error: unknown, operation: string): FormState {
   if (error instanceof DomainError) {
     return { status: "error", code: error.reason, message: reasonMessages[error.reason] };
   }
-  console.error("[organizations] operation failed", {
-    operation,
-    kind: error instanceof Error ? error.name : typeof error,
-  });
+  logServerError("action", { operation }, error);
   return { status: "error", code: "unknown", message: GENERIC_FAILURE };
 }

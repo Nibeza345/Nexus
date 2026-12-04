@@ -236,6 +236,19 @@ export function createAuthOptions(deps: AuthDependencies) {
           if (name === null) throw new APIError("BAD_REQUEST", { code: "VALIDATION_ERROR", message: "Invalid profile update" });
           return { context: { ...ctx, body: { name } } };
         }
+        // Sign-up stores the same display name, so the same rule applies to
+        // a registration sent straight to this endpoint, past the form. The
+        // check does not depend on whether the address is already
+        // registered, so its outcome says nothing about that. A picture
+        // address is refused for the reason given above: NEXUS has no
+        // profile pictures.
+        if (ctx.path === "/sign-up/email") {
+          const body: unknown = ctx.body;
+          const fields = typeof body === "object" && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : null;
+          const name = fields !== null && !("image" in fields) ? normalizeDisplayName(fields.name) : null;
+          if (name === null) throw new APIError("BAD_REQUEST", { code: "VALIDATION_ERROR", message: "Invalid name" });
+          return { context: { ...ctx, body: { ...fields, name } } };
+        }
       }),
     },
 

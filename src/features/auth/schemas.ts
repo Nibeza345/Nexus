@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { DISPLAY_NAME_MAX, normalizeDisplayName } from "@/lib/display-name";
+import { checkDisplayName, displayNameMessages } from "@/lib/display-name";
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "@/lib/password-policy";
 
 /**
@@ -42,34 +42,28 @@ const confirmed = <T extends { password: string; confirmPassword: string }>(
   }
 };
 
+/**
+ * A person's display name, at sign-up and when it is edited. The rule is
+ * `checkDisplayName`, the same function the auth layer enforces for a request
+ * that does not come through these forms.
+ */
+const displayName = z.string("Enter your name.").transform((value, context) => {
+  const result = checkDisplayName(value);
+  if (!result.ok) {
+    context.addIssue({ code: "custom", message: displayNameMessages[result.problem] });
+    return z.NEVER;
+  }
+  return result.name;
+});
+
 export const signUpSchema = z.object({
-  name: z
-    .string("Enter your name.")
-    .trim()
-    .min(1, "Enter your name.")
-    .max(100, "Use at most 100 characters."),
+  name: displayName,
   email,
   password: newPassword,
 });
 
-/**
- * The one personal detail a person can edit: their display name. The rule is
- * `normalizeDisplayName`, the same function the auth layer enforces for a
- * request that does not come through this form.
- */
-export const profileSchema = z.object({
-  name: z.string("Enter your name.").transform((value, context) => {
-    const name = normalizeDisplayName(value);
-    if (name === null) {
-      context.addIssue({
-        code: "custom",
-        message: value.trim() === "" ? "Enter your name." : `Use at most ${DISPLAY_NAME_MAX} characters, on one line.`,
-      });
-      return z.NEVER;
-    }
-    return name;
-  }),
-});
+/** The one personal detail a person can edit: their display name. */
+export const profileSchema = z.object({ name: displayName });
 
 export const signInSchema = z.object({
   email,

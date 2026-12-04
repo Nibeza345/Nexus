@@ -109,6 +109,10 @@ export async function changeMemberRoleAction(_previous: FormState, form: FormDat
   return tenantAction(form, "changeMemberRole", async (context) => {
     const parsed = changeRoleSchema.safeParse({ memberId: text(form, "memberId"), role: text(form, "role") });
     if (!parsed.success) return failureState(new DomainError("invalid", "invalid_input"), "changeMemberRole");
+    // Making someone an owner hands them everything an ownership transfer
+    // would, so it needs the same recent sign-in. Without this, a session
+    // left open could create a second owner and bypass the check on transfer.
+    if (parsed.data.role === "OWNER") await requireFreshSession(`/${context.organization.slug}/members`);
 
     await changeMemberRole(context, parsed.data.memberId, parsed.data.role);
     return done(`/${context.organization.slug}/members`, "role-changed");

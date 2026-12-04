@@ -1,6 +1,6 @@
 import { randomInt, randomUUID } from "node:crypto";
 
-import { expect, test as base, type Page } from "@playwright/test";
+import { expect, test as base, type BrowserContext, type Page } from "@playwright/test";
 
 import { MAILPIT_URL } from "./environment.mjs";
 
@@ -15,12 +15,43 @@ export const uniqueEmail = (prefix = "user") =>
  * Every test presents its own client address, so rate-limit buckets are not
  * shared between tests running in parallel.
  */
-export const test = base.extend({
+export const test = base.extend<{ contentSecurityPolicyWatch: void }>({
   // (The callback is named `provide` because ESLint's React rules mistake
   // Playwright's conventional `use` for a React hook.)
   extraHTTPHeaders: async ({}, provide) => {
     await provide({ "x-forwarded-for": randomIp() });
   },
+
+  /**
+   * Every test, in every browser context it opens, also checks that the
+   * browser reported no Content-Security-Policy violation: a blocked script,
+   * style, image, connection or form. A policy that broke a page would
+   * otherwise only show as a subtly wrong page.
+   */
+  contentSecurityPolicyWatch: [
+    async ({ browser, context }, provide) => {
+      const violations: string[] = [];
+      const watch = (target: BrowserContext) => {
+        target.on("console", (message) => {
+          if (/content security policy/i.test(message.text())) violations.push(`${message.page()?.url() ?? "?"}: ${message.text()}`);
+        });
+      };
+      watch(context);
+      const newContext = browser.newContext.bind(browser);
+      browser.newContext = async (options) => {
+        const created = await newContext(options);
+        watch(created);
+        return created;
+      };
+      try {
+        await provide();
+      } finally {
+        browser.newContext = newContext;
+      }
+      expect(violations, "Content-Security-Policy violations reported by the browser").toEqual([]);
+    },
+    { auto: true },
+  ],
 });
 
 export { expect };

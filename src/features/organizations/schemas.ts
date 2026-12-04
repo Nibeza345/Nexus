@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { hasLineOrDirectionControls } from "@/lib/organization-name";
 import { ROLES } from "@/server/rbac/roles";
 
 import { CURRENCY_CODES, isTimeZone } from "./options";
@@ -11,7 +12,8 @@ const organizationName = z
   .string("Enter a name.")
   .trim()
   .min(2, "Use at least 2 characters.")
-  .max(80, "Use at most 80 characters.");
+  .max(80, "Use at most 80 characters.")
+  .refine((value) => !hasLineOrDirectionControls(value), "Use one line of plain text, without hidden formatting characters.");
 
 export const slugMessages = {
   slug_invalid:

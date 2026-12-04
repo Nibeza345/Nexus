@@ -1,4 +1,5 @@
 import { authHandler } from "@/server/auth";
+import { logServerError } from "@/lib/error-report";
 
 /**
  * Better Auth's HTTP endpoints (sign-in, sign-up, sessions, password reset).
@@ -14,9 +15,7 @@ async function handle(request: Request): Promise<Response> {
   } catch (error) {
     // Last line of defence: never let an exception's message or stack become
     // a response body.
-    console.error("[auth] unhandled error", {
-      reason: error instanceof Error ? error.name : "unknown",
-    });
+    logServerError("auth", { endpoint: new URL(request.url).pathname }, error);
     return Response.json(
       { message: "Something went wrong." },
       { status: 500, headers: { "Cache-Control": "no-store" } },

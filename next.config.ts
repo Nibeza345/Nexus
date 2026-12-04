@@ -1,5 +1,9 @@
 import type { NextConfig } from "next";
 
+import { securityHeaders } from "./src/lib/security-headers";
+
+const production = process.env.NODE_ENV === "production";
+
 const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
@@ -16,14 +20,10 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       {
-        // Baseline for every response. A Content-Security-Policy is added
-        // in Phase 6.
+        // Every response: the Content-Security-Policy, the Permissions-Policy
+        // and the rest of src/lib/security-headers.ts.
         source: "/:path*",
-        headers: [
-          { key: "X-Content-Type-Options", value: "nosniff" },
-          { key: "X-Frame-Options", value: "DENY" },
-          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-        ],
+        headers: securityHeaders(production),
       },
       {
         // These pages carry a single-use token in the query string. Never

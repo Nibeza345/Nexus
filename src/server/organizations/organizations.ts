@@ -1,6 +1,7 @@
 import "server-only";
 
 import { slugProblem } from "@/features/organizations/slug";
+import { normalizeOrganizationName } from "@/lib/organization-name";
 import { recordActivity } from "@/server/audit/activity";
 import { db } from "@/server/db/client";
 import { conflict, forbidden, invalid, rateLimited } from "@/server/errors";
@@ -54,8 +55,8 @@ export async function createOrganization(
   input: { name: string; slug: string },
   options: { now?: Date } = {},
 ): Promise<{ slug: string }> {
-  const name = input.name.trim();
-  if (name.length < 2 || name.length > 80) throw invalid("invalid_input");
+  const name = normalizeOrganizationName(input.name);
+  if (name === null) throw invalid("invalid_input");
   const problem = slugProblem(input.slug);
   if (problem) throw invalid(problem);
   const since = new Date((options.now ?? new Date()).getTime() - ORGANIZATION_CREATION_WINDOW_MS);
@@ -203,8 +204,11 @@ export async function updateOrganizationSettings(
       where: { id: organizationId },
       select: { name: true, brandColor: true, currency: true, timezone: true },
     });
+    // Checked here as well as in the form: the service is the boundary.
+    const name = normalizeOrganizationName(input.name);
+    if (name === null) throw invalid("invalid_input");
     const next = {
-      name: input.name.trim(),
+      name,
       brandColor: input.brandColor,
       currency: input.currency,
       timezone: input.timezone,

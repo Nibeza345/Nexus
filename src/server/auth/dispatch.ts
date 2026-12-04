@@ -9,6 +9,7 @@ import { toAuthError, type AuthError } from "./errors";
 import { auth, authHandler } from "./index";
 import { AUTH_BASE_PATH } from "./options";
 import { parseSetCookie } from "./set-cookie";
+import { logServerError } from "@/lib/error-report";
 
 export type AuthResult =
   | { ok: true; data: unknown; sessionStarted: boolean }
@@ -98,11 +99,9 @@ async function settle(endpoint: string, run: () => Promise<Response>): Promise<A
   try {
     response = await run();
   } catch (error) {
-    // Log the kind of failure only. The request can contain a password.
-    console.error("[auth] request failed", {
-      endpoint,
-      reason: error instanceof Error ? error.name : "unknown",
-    });
+    // The request can contain a password: the log gets the error's class,
+    // code and origin, never its message.
+    logServerError("auth", { endpoint }, error);
     return { ok: false, error: "unknown" };
   }
 

@@ -87,6 +87,27 @@ describe("createOrganization", () => {
   });
 
   it.each([
+    ["a line break", "Acme\nBcc: victim@example.test"],
+    ["a carriage return and line feed", "Acme\r\nSubject: Hello"],
+    ["a NUL character", "Ac\u0000me"],
+    ["a right-to-left override", "Acme\u202eLtd"],
+    ["a directional isolate", "\u2066Acme\u2069"],
+    ["one character", "A"],
+    ["81 characters", "x".repeat(81)],
+  ])("rejects a name with %s, on creation and when settings are saved, and stores nothing", async (_label, name) => {
+    const user = await createUser();
+    const slug = freshSlug();
+    await expectDomainError(createOrganization(user.id, { name, slug }), "invalid", "invalid_input");
+    expect(await db().organization.findUnique({ where: { slug } })).toBeNull();
+
+    // The service is the boundary: the same name is refused there without the form in front of it.
+    const org = await seedOrganization();
+    const before = await db().organization.findUniqueOrThrow({ where: { id: org.id } });
+    await expectDomainError(updateOrganizationSettings(org.contexts.OWNER, { ...settings, name }), "invalid", "invalid_input");
+    expect(await db().organization.findUniqueOrThrow({ where: { id: org.id } })).toEqual(before);
+  });
+
+  it.each([
     ["uppercase", "Acme"],
     ["a space", "acme inc"],
     ["too short", "ab"],

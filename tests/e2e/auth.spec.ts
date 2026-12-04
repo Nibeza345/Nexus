@@ -12,6 +12,7 @@ import {
   uniqueEmail,
   waitForEmail,
 } from "./support/fixtures";
+import { contentSecurityPolicy, permissionsPolicy } from "../../src/lib/security-headers";
 
 const INVALID_CREDENTIALS = "The email or password is incorrect.";
 
@@ -506,6 +507,30 @@ test.describe("HTTP API hygiene", () => {
       "x-frame-options": "DENY",
       "referrer-policy": "strict-origin-when-cross-origin",
     });
+
+    // The same policy on every kind of response: a prerendered page, a page behind sign-in (its redirect),
+    // an API route, a missing page, and the health check.
+    const expected = contentSecurityPolicy(true);
+    for (const path of ["/", "/sign-in", "/sign-up", "/account", "/api/health", "/api/auth/get-session", "/no-such-page", "/no-such-org/projects"]) {
+      const response = await request.get(path, { maxRedirects: 0 });
+      const headers = response.headers();
+      expect(headers["content-security-policy"], path).toBe(expected);
+      expect(headers["permissions-policy"], path).toBe(permissionsPolicy());
+      expect(headers["strict-transport-security"], path).toBe("max-age=63072000; includeSubDomains");
+      expect(headers["x-content-type-options"], path).toBe("nosniff");
+      expect(headers["cross-origin-opener-policy"], path).toBe("same-origin");
+    }
+    // What the policy that is actually served says, read from the response and not from our own function.
+    const served = home.headers()["content-security-policy"]!;
+    const directive = (name: string) => served.split("; ").find((part) => part.startsWith(`${name} `));
+    expect(directive("default-src")).toBe("default-src 'self'");
+    expect(directive("object-src")).toBe("object-src 'none'");
+    expect(directive("base-uri")).toBe("base-uri 'self'");
+    expect(directive("form-action")).toBe("form-action 'self'");
+    expect(directive("frame-ancestors")).toBe("frame-ancestors 'none'");
+    expect(directive("script-src")).toBe("script-src 'self' 'unsafe-inline'");
+    expect(served).not.toContain("unsafe-eval");
+    expect(served).not.toMatch(/https?:|\*/);
 
     for (const path of ["/reset-password?token=abc", "/verify-email?token=abc"]) {
       const response = await request.get(path);

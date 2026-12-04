@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { DISABLED_PATHS, RATE_LIMIT_RULES } from "@/server/auth/options";
 
-import { createTestAuth, createTestPrisma, registerVerifiedUser, type TestAuth } from "./support/auth-harness";
+import { createTestAuth, createTestPrisma, registerVerifiedUser, STRONG_PASSWORD, type TestAuth, uniqueEmail } from "./support/auth-harness";
 
 /**
  * The account profile, against a real database and through the real HTTP
@@ -78,6 +78,13 @@ describe("changing one's display name", () => {
     ["101 characters", "x".repeat(101)],
     ["a line break", "Two\nLines"],
     ["a NUL character", "Nu\u0000l"],
+    ["only zero-width characters", "\u200b\u200b\u200b"],
+    ["only a zero-width joiner and a word joiner", "\u200d\u2060"],
+    ["only punctuation", "..."],
+    ["a right-to-left override", "Nicole\u202e nimdA"],
+    ["a left-to-right mark", "\u200eNicole"],
+    ["an Arabic letter mark", "Nicole\u061c"],
+    ["a directional isolate", "\u2066Nicole\u2069"],
     ["a number", 42],
     ["null", null],
     ["an object", { first: "Nicole" }],
@@ -137,6 +144,47 @@ describe("changing one's display name", () => {
     expect(statuses.slice(0, max).every((status) => status === 200)).toBe(true);
     expect(statuses.slice(max)).toEqual([429, 429]);
     expect((await userOf(email)).name).toBe(`Name ${max - 1}`);
+  });
+});
+
+describe("the name given at sign-up", () => {
+  const signUp = (body: Record<string, unknown>) => harness.client().post("/sign-up/email", { password: STRONG_PASSWORD, ...body });
+
+  it.each([
+    ["only zero-width characters", "\u200b\u200b"],
+    ["a right-to-left override", "Nicole\u202e nimdA"],
+    ["a directional isolate", "\u2067Nicole"],
+    ["a line break", "Two\nLines"],
+    ["101 characters", "x".repeat(101)],
+    ["only spaces", "   "],
+    ["a number instead of text", 7],
+  ])("a registration sent straight to the endpoint with %s is refused and creates nothing", async (_label, name) => {
+    const email = uniqueEmail();
+    const response = await signUp({ name, email });
+    expect(response.status).toBe(400);
+    expect(response.raw).not.toMatch(/prisma|stack|at .*\.ts|users/i);
+    expect(await prisma.user.count({ where: { email } })).toBe(0);
+  });
+
+  it("the refusal is the same whether or not the address is already registered", async () => {
+    const existing = await registerVerifiedUser(harness, { name: "Already Here" });
+    const known = await signUp({ name: "\u200b", email: existing.email });
+    const unknown = await signUp({ name: "\u200b", email: uniqueEmail() });
+    expect(known.status).toBe(400);
+    expect({ status: known.status, raw: known.raw }).toEqual({ status: unknown.status, raw: unknown.raw });
+    expect((await userOf(existing.email)).name).toBe("Already Here");
+  });
+
+  it("a name is stored tidied, and a picture address is not accepted", async () => {
+    const email = uniqueEmail();
+    expect((await signUp({ name: "  Nicole   Nibeza ", email })).status).toBe(200);
+    expect(await userOf(email)).toMatchObject({ name: "Nicole Nibeza", image: null, emailVerified: false });
+
+    const withImage = uniqueEmail();
+    for (const image of ["https://tracker.example/pixel.png", null, ""]) {
+      expect((await signUp({ name: "Nicole", email: withImage, image })).status, JSON.stringify(image)).toBe(400);
+    }
+    expect(await prisma.user.count({ where: { email: withImage } })).toBe(0);
   });
 });
 
