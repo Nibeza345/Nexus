@@ -1,0 +1,90 @@
+# NEXUS in production on a single host: the application, PostgreSQL, and a
+# one-shot step that applies database migrations before the application
+# starts. See docs/deployment.md.
+#
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# This file has its own project name and its own volume. It shares nothing
+# with docker-compose.yml (the development services) and cannot touch the
+# development database.
+#
+# Every secret comes from the environment of the shell (or an env file you
+# pass with --env-file). None has a default: a missing one stops the start
+# with a message. Nothing here terminates TLS: put a reverse proxy that does
+# in front of the application. HTTPS is required.
+name: nexus-prod
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: nexus
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD (letters and digits only, or URL-encode it)}
+      POSTGRES_DB: nexus
+    # No published port: only the other services in this file reach it.
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nexus -d nexus"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Runs `prisma migrate deploy` once and exits. The application starts only
+  # if it succeeded.
+  migrate:
+    build:
+      context: .
+      target: migrator
+    image: nexus-migrator:${NEXUS_VERSION:-latest}
+    restart: "no"
+    environment:
+      DATABASE_URL: postgresql://nexus:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/nexus?schema=public
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  app:
+    build:
+      context: .
+      target: runner
+    image: nexus:${NEXUS_VERSION:-latest}
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      # The public address, as people type it. Must be https outside localhost.
+      APP_URL: ${APP_URL:?Set APP_URL to the public https address, without a trailing slash}
+      DATABASE_URL: postgresql://nexus:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/nexus?schema=public
+      AUTH_SECRET: ${AUTH_SECRET:?Set AUTH_SECRET (openssl rand -base64 32)}
+      # How the client address is established behind your proxy. At least
+      # one is required unless APP_URL is localhost. See docs/authentication.md.
+      AUTH_PROXY_SECRET: ${AUTH_PROXY_SECRET:-}
+      AUTH_TRUSTED_PROXIES: ${AUTH_TRUSTED_PROXIES:-}
+      AUTH_IP_HEADER: ${AUTH_IP_HEADER:-}
+      SMTP_HOST: ${SMTP_HOST:?Set SMTP_HOST}
+      SMTP_PORT: ${SMTP_PORT:?Set SMTP_PORT}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_SECURE: ${SMTP_SECURE:-}
+      EMAIL_FROM: ${EMAIL_FROM:?Set EMAIL_FROM, for example "NEXUS <no-reply@example.com>"}
+    # Published on the loopback interface only: the reverse proxy on this
+    # host forwards to it, and nothing else can reach it directly.
+    ports:
+      - "127.0.0.1:${APP_PORT:-3000}:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    # Drop what the application does not need.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  postgres_data:

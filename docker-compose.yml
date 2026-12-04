@@ -1,5 +1,6 @@
 # Local development services. The application itself runs on the host with
-# `npm run dev`; a production image is added in Phase 6.
+# `npm run dev`. The production stack is separate: see Dockerfile and
+# docker-compose.prod.yml, which share nothing with this file.
 #
 # Host port defaults to 5434 so this never collides with a PostgreSQL
 # installed directly on the machine (which uses 5432).

@@ -7,6 +7,10 @@ const production = process.env.NODE_ENV === "production";
 const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
+  // A self-contained server (`.next/standalone`) is produced only when the
+  // container image is built (see Dockerfile). `npm run build` followed by
+  // `npm run start` keeps the conventional output.
+  output: process.env.NEXT_OUTPUT === "standalone" ? "standalone" : undefined,
   // Native addon: must be required at runtime, not bundled.
   serverExternalPackages: ["@node-rs/argon2"],
   turbopack: {
