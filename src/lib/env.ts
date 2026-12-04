@@ -53,8 +53,8 @@ export const serverEnvSchema = z
       .min(32, "AUTH_SECRET must be at least 32 characters"),
     /**
      * How the client's IP address is determined (for per-client rate limits
-     * and the device list). See src/server/auth/client-ip.ts and the README
-     * section "Client IP and reverse proxies".
+     * and the device list). See src/server/auth/client-ip.ts and
+     * docs/authentication.md, "Client IP and reverse proxies".
      *
      * Next.js forwards whatever a client sends in X-Forwarded-For, so the
      * header is only meaningful when something in front of the app controls
@@ -159,7 +159,7 @@ export const serverEnvSchema = z
         code: "custom",
         path: ["AUTH_TRUSTED_PROXIES"],
         message:
-          "production needs a client IP source: set AUTH_PROXY_SECRET, AUTH_TRUSTED_PROXIES or AUTH_IP_HEADER (see README: Client IP and reverse proxies)",
+          "production needs a client IP source: set AUTH_PROXY_SECRET, AUTH_TRUSTED_PROXIES or AUTH_IP_HEADER (see docs/authentication.md: Client IP and reverse proxies)",
       });
     }
 
